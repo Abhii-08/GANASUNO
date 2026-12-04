@@ -11,15 +11,15 @@ import com.google.android.material.dialog.MaterialAlertDialogBuilder
 
 object TenBandDialog {
     fun show(a:Activity) {
-        val panel=LinearLayout(a).apply{orientation=LinearLayout.VERTICAL;setPadding(24,12,24,12)}
+        val panel=AudioControlStyle.panel(a)
         fun save(k:String,v:Int){LibraryStore.option(k,v,true);EffectsSettings.refresh()}
         panel.addView(TextView(a).apply{text="Software 10-band EQ · PCM16 mono/stereo music. Use negative headroom to reduce clipping; disable hardware EQ to avoid stacking filters."})
-        panel.addView(Switch(a).apply{isChecked=LibraryStore.option("dsp_eq")==1;text="Enable software EQ · ${SmartSettingIndicators.onOff(isChecked)}";setOnCheckedChangeListener{_,v->save("dsp_eq",if(v)1 else 0);text="Enable software EQ · ${SmartSettingIndicators.onOff(v)}"}})
+        panel.addView(com.google.android.material.materialswitch.MaterialSwitch(a).apply{isChecked=LibraryStore.option("dsp_eq")==1;text="Enable software EQ · ${SmartSettingIndicators.onOff(isChecked)}";setOnCheckedChangeListener{_,v->save("dsp_eq",if(v)1 else 0);text="Enable software EQ · ${SmartSettingIndicators.onOff(v)}"}})
         val bars=mutableListOf<SeekBar>()
         fun slider(title:String,key:String,min:Int,max:Int,default:Int):SeekBar{
-            val label=TextView(a);panel.addView(label);val b=SeekBar(a);b.max=max-min;b.progress=LibraryStore.option(key,default).coerceIn(min,max)-min;panel.addView(b)
+            val label=TextView(a);panel.addView(label);val b=SeekBar(a);AudioControlStyle.slider(b);b.contentDescription=title;b.max=max-min;b.progress=LibraryStore.option(key,default).coerceIn(min,max)-min;panel.addView(b)
             fun update(v:Int){label.text="$title · $v dB"};update(b.progress+min)
-            b.setOnSeekBarChangeListener(object:SeekBar.OnSeekBarChangeListener{override fun onProgressChanged(s:SeekBar?,p:Int,f:Boolean){update(p+min);save(key,p+min)};override fun onStartTrackingTouch(s:SeekBar?){};override fun onStopTrackingTouch(s:SeekBar?){}});return b
+            b.setOnSeekBarChangeListener(object:SeekBar.OnSeekBarChangeListener{override fun onProgressChanged(s:SeekBar?,p:Int,f:Boolean){update(p+min);if(f)save(key,p+min)};override fun onStartTrackingTouch(s:SeekBar?){};override fun onStopTrackingTouch(s:SeekBar?){}});return b
         }
         fun profile(gains:List<Int>){gains.forEachIndexed{i,g->save("dsp_band_$i",g);bars[i].progress=g+12}}
         panel.addView(Button(a).apply{text="Presets";setOnClickListener{val curves=listOf(List(10){0},listOf(5,5,3,1,0,0,0,0,0,0),listOf(-3,-2,0,2,4,4,2,0,-1,-2),listOf(3,2,0,-1,0,1,2,3,3,2));SmartSettingIndicators.show(MaterialAlertDialogBuilder(a),a,"Software EQ presets",listOf("Flat","Bass boost","Vocal clarity","V shape"),curves.indexOf(List(10){LibraryStore.option("dsp_band_$it") })){i->profile(curves[i])}}})
@@ -37,6 +37,6 @@ object TenBandDialog {
         }})
         slider("Headroom","dsp_headroom",-24,0,-6)
         TenBandDsp.frequencies.forEachIndexed{i,f->bars.add(slider("$f Hz","dsp_band_$i",-12,12,0))}
-        MaterialAlertDialogBuilder(a).setTitle("10-band software EQ").setView(ScrollView(a).apply{addView(panel)}).setPositiveButton("Close",null).show()
+        MaterialAlertDialogBuilder(a).setBackground(GlassFeatureStyle.dialog(a)).setTitle("10-band software EQ").setView(ScrollView(a).apply{addView(panel)}).setPositiveButton("Close",null).show()
     }
 }

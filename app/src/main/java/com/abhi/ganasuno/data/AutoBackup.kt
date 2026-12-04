@@ -12,17 +12,22 @@ import java.util.concurrent.Executors
 
 /** Private snapshots, no account, no uploads. Android may defer periodic jobs. */
 object AutoBackup {
-    private fun directory(c: Context) = File(c.filesDir, "library-snapshots").apply { mkdirs() }
+    private fun directory(c: Context, uid: String? = LibraryStore.accountUid) =
+        File(c.filesDir, uid?.let { "library-snapshots-${CloudLibraryPolicy.id(it)}" } ?: "library-snapshots").apply { mkdirs() }
     fun files(c: Context) = directory(c).listFiles().orEmpty().filter { it.name.matches(Regex("[0-9]+\\.json")) }.sortedByDescending { it.name.substringBefore('.').toLong() }
     @Synchronized fun save(c: Context) {
-        val target = AtomicFile(File(directory(c), "${System.currentTimeMillis()}.json"))
+        val (owner, metadata) = synchronized(LibraryStore) { LibraryStore.accountUid to LibraryStore.backup() }
+        val dir = directory(c, owner)
+        val target = AtomicFile(File(dir, "${System.currentTimeMillis()}.json"))
         val out = target.startWrite()
-        try { out.write(LibraryStore.backup().toByteArray(Charsets.UTF_8)); target.finishWrite(out) }
-        catch (e: Exception) { target.failWrite(out); throw e }
-        files(c).drop(LibraryStore.option("backup_keep", 5).coerceIn(1,20)).forEach { it.delete() }
+        try { out.write(metadata.toByteArray(Charsets.UTF_8)); target.finishWrite(out) }
+        catch (error: Exception) { target.failWrite(out); throw error }
+        dir.listFiles().orEmpty().filter { it.name.matches(Regex("[0-9]+\\.json")) }
+            .sortedByDescending { it.name }.drop(LibraryStore.option("backup_keep", 5).coerceIn(1, 20))
+            .forEach { it.delete() }
     }
     fun audioFiles(c:Context)=directory(c).listFiles().orEmpty().filter{it.name.matches(Regex("[0-9]+\\.zip"))}.sortedByDescending{it.name.substringBefore('.').toLong()}
-    @Synchronized fun saveAudio(c:Context){val dir=directory(c);val target=File(dir,"${System.currentTimeMillis()}.zip");val tmp=File.createTempFile("snapshot-",".tmp",dir);try{require(dir.usableSpace>OfflineFiles.size(c)+64L*1024*1024){"Insufficient space for audio backup"};tmp.outputStream().use{MediaArchive.write(c,it,TransferSettings.export())};check(tmp.renameTo(target)){"Could not commit snapshot"};audioFiles(c).drop(LibraryStore.option("backup_keep",5).coerceIn(1,20)).forEach{it.delete()}}finally{tmp.delete()}}
+    @Synchronized fun saveAudio(c:Context){val owner=LibraryStore.accountUid;val dir=directory(c,owner);val target=File(dir,"${System.currentTimeMillis()}.zip");val tmp=File.createTempFile("snapshot-",".tmp",dir);try{require(dir.usableSpace>OfflineFiles.size(c)+64L*1024*1024){"Insufficient space for audio backup"};tmp.outputStream().use{MediaArchive.write(c,it,TransferSettings.export())};check(owner==LibraryStore.accountUid);check(tmp.renameTo(target)){"Could not commit snapshot"};dir.listFiles().orEmpty().filter{it.name.endsWith(".zip")}.sortedByDescending{it.name}.drop(LibraryStore.option("backup_keep",5).coerceIn(1,20)).forEach{it.delete()}}finally{tmp.delete()}}
     fun schedule(c: Context): Boolean {
         val scheduler = c.getSystemService(JobScheduler::class.java)
         scheduler.cancel(8721)

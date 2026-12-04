@@ -8,6 +8,7 @@ import java.security.MessageDigest
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
+    id("com.google.gms.google-services")
 }
 
 android {
@@ -19,8 +20,8 @@ android {
         // kept at 26 (works with every library below)
         minSdk = 26
         targetSdk = 36
-        versionCode = 112
-        versionName = "1.1"
+        versionCode = 113
+        versionName = "1.2"
     }
 
     flavorDimensions += "edition"
@@ -77,6 +78,15 @@ configurations.all {
 
 dependencies {
     // Keep the existing app libraries and compile SDK 36.
+    implementation(platform("com.google.firebase:firebase-bom:35.2.0"))
+    implementation("com.google.firebase:firebase-auth")
+    implementation("com.google.firebase:firebase-firestore")
+    implementation("com.google.firebase:firebase-analytics")
+    implementation("androidx.credentials:credentials:1.3.0")
+    implementation("androidx.credentials:credentials-play-services-auth:1.3.0")
+    implementation("com.google.android.libraries.identity.googleid:googleid:1.1.1")
+    implementation("org.jetbrains.kotlinx:kotlinx-coroutines-play-services:1.10.2")
+
     implementation("androidx.core:core-ktx:1.16.0")
     implementation("androidx.appcompat:appcompat:1.7.1")
     implementation("com.google.android.material:material:1.13.0")
@@ -93,6 +103,15 @@ dependencies {
     // okhttp 5.x needs compileSdk 37; 4.12.0 works with compileSdk 36
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
     implementation("com.github.maxrave-dev:BravePipeExtractor:105aad96c7")
+
+    constraints {
+        implementation("com.google.guava:guava:33.7.2-android") {
+            because("GHSA-xxph-c9ww-hj94")
+        }
+        implementation("com.squareup.wire:wire-runtime:6.3.0") {
+            because("GHSA-7xpr-hc2w-34m9")
+        }
+    }
 
     coreLibraryDesugaring("com.android.tools:desugar_jdk_libs_nio:2.1.5")
 

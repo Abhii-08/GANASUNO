@@ -23,8 +23,10 @@ object Prefs {
 
     /** "" = original track, otherwise a language code like "hi" or "en". */
     var audioLang: String
-        get() = sp.getString("audio_lang", "") ?: ""
-        set(value) = sp.edit().putString("audio_lang", value).apply()
+        get() = LibraryStore.accountLanguage() ?: sp.getString("audio_lang", "").orEmpty()
+        set(value) { if (!LibraryStore.setAccountLanguage(value)) sp.edit().putString("audio_lang", value).apply() }
+
+    internal fun deviceAudioLanguage(): String = sp.getString("audio_lang", "").orEmpty()
 
     /** Max video height for the video player: 360, 480, 720 or 1080. */
     var videoHeight: Int
@@ -39,7 +41,9 @@ object Prefs {
         get() = sp.getBoolean("normalize", false)
         set(value) = sp.edit().putBoolean("normalize", value).apply()
 
+    private fun queueKey() = LibraryStore.accountUid?.let { "queue_json_${CloudLibraryPolicy.id(it)}" } ?: "queue_json"
+
     var queueJson: String?
-        get() = sp.getString("queue_json", null)
-        set(value) = sp.edit().putString("queue_json", value).apply()
+        get() = sp.getString(queueKey(), null)
+        set(value) = sp.edit().putString(queueKey(), value).apply()
 }

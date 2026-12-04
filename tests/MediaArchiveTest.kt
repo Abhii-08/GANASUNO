@@ -20,6 +20,17 @@ fun main(){
         val attack=ByteArrayOutputStream().also{out->ZipOutputStream(out).use{z->z.putNextEntry(ZipEntry("../escape"));z.write(byteArrayOf(1));z.closeEntry()}}.toByteArray()
         check(runCatching{MediaArchive.restore(dst,ByteArrayInputStream(attack))}.isFailure);check(!File(tmp,"escape").exists())
         check(dst.filesDir.listFiles().orEmpty().none{it.name.startsWith("restore-")})
-        println("9 archive assertions passed (filesystem with Android/library stubs)")
+        LibraryStore.accountUid = "first"
+        val filtered = ByteArrayOutputStream().also { MediaArchive.write(src, it) }.toByteArray()
+        check(MediaArchive.restore(dst, ByteArrayInputStream(filtered)) == 0)
+        LibraryStore.local = listOf(LibraryStore.Song("content://app.files/offline-media/$name"))
+        val owned = ByteArrayOutputStream().also { MediaArchive.write(src, it, "{}") }.toByteArray()
+        val isolated = Context(File(tmp, "isolated").apply { mkdirs() })
+        check(runCatching {
+            MediaArchive.restore(isolated, ByteArrayInputStream(owned),
+                validateSettings = { LibraryStore.accountUid = "second" })
+        }.isFailure)
+        check(!File(isolated.filesDir, "offline-media/$name").exists())
+        println("12 archive assertions passed (filesystem with Android/library stubs)")
     }finally{tmp.deleteRecursively()}
 }

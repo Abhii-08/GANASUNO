@@ -29,6 +29,9 @@ jobs:
           python -m unittest discover -s tests
           python -m unittest discover -s server
       - run: chmod +x gradlew
+      - uses: ./.github/actions/android-firebase-config
+        with:
+          config: ${{ secrets.FIREBASE_ANDROID_CONFIG_B64 }}
       - run: ./gradlew assembleFossDebug assembleFullDebug lintFossRelease testFossDebugUnitTest --stacktrace
       - uses: actions/upload-artifact@v4
         with:

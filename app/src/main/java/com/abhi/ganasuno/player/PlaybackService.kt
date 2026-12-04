@@ -36,12 +36,15 @@ class PlaybackService : MediaSessionService() {
     private var mixRevision = 0L
     private var mixRequestRevision = -1L
     private var mixRetryAt = 0L
+    private var mixFailures = 0
+    private var refillNetworkAvailable = false
     private var pendingNext: ((Boolean) -> Unit)? = null
     private val recentMixIds = linkedSetOf<String>()
 
     private fun invalidateMix() {
         mixRevision++
         mixRetryAt = 0L
+        mixFailures = 0
         pendingNext = null
     }
     private var retriedItem = ""
@@ -106,7 +109,10 @@ class PlaybackService : MediaSessionService() {
         val localUri = item.mediaMetadata.extras?.getString("localUri").orEmpty()
         val offline = localUri.isNotBlank()
         val artist = item.mediaMetadata.artist?.toString().orEmpty()
-        if (artist.isBlank() && item.mediaMetadata.albumTitle.isNullOrBlank()) {
+        val seed = Song(item.mediaId, item.mediaMetadata.title?.toString().orEmpty(), artist, "", "",
+            localUri = localUri, album = item.mediaMetadata.albumTitle?.toString().orEmpty())
+        val query = com.abhi.ganasuno.data.MusicRanking.autoplayQuery(seed)
+        if (query.isBlank() && item.mediaMetadata.albumTitle.isNullOrBlank()) {
             onNext?.invoke(false)
             return
         }
@@ -116,24 +122,55 @@ class PlaybackService : MediaSessionService() {
             }
             return
         }
-        if (onNext == null && SystemClock.elapsedRealtime() < mixRetryAt) return
+        if (!offline) {
+            val manager = getSystemService(android.net.ConnectivityManager::class.java)
+            val online = manager?.getNetworkCapabilities(manager.activeNetwork)
+                ?.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_VALIDATED) == true
+            if (online && !refillNetworkAvailable) {
+                mixFailures = 0
+                mixRetryAt = 0L
+            }
+            refillNetworkAvailable = online
+        }
+        if (onNext == null && (mixFailures >= 3 || SystemClock.elapsedRealtime() < mixRetryAt)) return
         pendingNext = onNext
         mixBusy = true
         val revision = mixRevision
+        val startedIdle = p.playbackState == Player.STATE_IDLE
+        val online = refillNetworkAvailable
         mixRequestRevision = revision
         val previous = (0 until p.mediaItemCount).map { p.getMediaItemAt(it).mediaId }.toSet() + recentMixIds
         mixWorker.execute {
-            val seed=Song(item.mediaId,item.mediaMetadata.title?.toString().orEmpty(),artist,"","",localUri=localUri,album=item.mediaMetadata.albumTitle?.toString().orEmpty())
             val found=runCatching {
                 val history=LibraryStore.history(30)
                 val groups=LibraryStore.names().map{LibraryStore.playlist(it).map{track->track.artist}}+history.groupBy{java.time.Instant.ofEpochMilli(it.at).atZone(java.time.ZoneId.systemDefault()).toLocalDate()}.values.map{day->day.map{it.song.artist}}
                 val related=com.abhi.ganasuno.data.Batch17.related(artist,groups)
                 val saved=LibraryStore.list("local")+LibraryStore.list("favorites")+history.map{it.song}+LibraryStore.names().flatMap{LibraryStore.playlist(it)}
-                val remote=if(!offline&&artist.isNotBlank())runCatching{YtApi.search("$artist songs mix",limit=30)}.getOrDefault(emptyList())else emptyList()
-                val tags=LibraryStore.albumTags()
-                com.abhi.ganasuno.data.Batch18.eligible(seed.copy(album=tags[seed.id]?:seed.album), (saved+remote).map{it.copy(album=tags[it.id]?:it.album)}, related, previous,{s->
-                    LibraryStore.allowed(s.id)&&(!offline||runCatching{contentResolver.openAssetFileDescriptor(Uri.parse(s.localUri),"r")?.use{true}?:false}.getOrDefault(false))
-                }, limit = EndlessQueuePolicy.BATCH_SIZE)
+                val remote = if (!offline && online && query.isNotBlank()) {
+                    runCatching { YtApi.search(query, limit = 30) }.getOrDefault(emptyList())
+                } else emptyList()
+                val tags = LibraryStore.albumTags()
+                val skipped = LibraryStore.earlySkips()
+                val allowed = { song: Song ->
+                    LibraryStore.allowed(song.id) && (skipped[song.id] ?: 0) < 3 &&
+                        (!offline || runCatching {
+                            contentResolver.openAssetFileDescriptor(Uri.parse(song.localUri), "r")?.use { true } ?: false
+                        }.getOrDefault(false))
+                }
+                val taggedSeed = seed.copy(album = tags[seed.id] ?: seed.album)
+                val tracks = (saved + remote).map { it.copy(album = tags[it.id] ?: it.album) }
+                val contextual = tracks.filter {
+                    !it.live && !com.abhi.ganasuno.data.Batch17.isVersion(seed.title, it.title) &&
+                        (com.abhi.ganasuno.data.MusicRanking.similarContext(taggedSeed, it) > 0 ||
+                            (com.abhi.ganasuno.data.MusicRanking.context(seed).isNotEmpty() && it in remote)) &&
+                        (if (offline) com.abhi.ganasuno.data.Batch18.local(it) else
+                            it.localUri.isBlank() && it.id.matches(Regex("[A-Za-z0-9_-]{11}"))) &&
+                        it.id !in previous && allowed(it)
+                }.sortedByDescending { com.abhi.ganasuno.data.MusicRanking.similarContext(taggedSeed, it) }
+                val relatedTracks = com.abhi.ganasuno.data.Batch18.eligible(taggedSeed, tracks, related, previous,
+                    { allowed(it) && !com.abhi.ganasuno.data.Batch17.isVersion(seed.title, it.title) },
+                    limit = EndlessQueuePolicy.BATCH_SIZE)
+                EndlessQueuePolicy.fresh(contextual, relatedTracks, previous, Song::id)
             }.getOrDefault(emptyList())
             handler.post {
                 mixBusy = false
@@ -141,14 +178,15 @@ class PlaybackService : MediaSessionService() {
                 pendingNext = null
                 if (PlayerHub.player !== p || revision != mixRevision || p.currentMediaItem !== item ||
                     p.repeatMode != Player.REPEAT_MODE_OFF || PlayerHub.roomActive || SleepTimer.untilSongEnd ||
-                    LibraryStore.option("endless") != 1
+                    LibraryStore.option("endless") != 1 || (p.playbackState == Player.STATE_IDLE && !startedIdle)
                 ) {
                     advance?.invoke(false)
                     return@post
                 }
                 val fresh = found.filter { LibraryStore.allowed(it.id) }
                 if (fresh.isEmpty()) {
-                    mixRetryAt = SystemClock.elapsedRealtime() + EndlessQueuePolicy.RETRY_MS
+                    mixFailures++
+                    mixRetryAt = SystemClock.elapsedRealtime() + EndlessQueuePolicy.RETRY_MS * mixFailures.coerceAtMost(3)
                     advance?.invoke(false)
                     return@post
                 }
@@ -186,19 +224,21 @@ class PlaybackService : MediaSessionService() {
     private val handler = Handler(Looper.getMainLooper())
     private var lastTick = 0L
     private var activeSong: Song? = null
+    private var activeSongOwner: String? = null
     private var accumulated = 0L
     private var playElapsed = 0L
     private var playCounted = false
     private var scrobbleStarted=0L
     private var scrobbled=false
     private var wasPlaying = false
-    private fun flush() { activeSong?.let { LibraryStore.record(it, accumulated) }; accumulated = 0L }
+    private fun flush() { if (activeSongOwner == LibraryStore.accountUid) activeSong?.let { LibraryStore.record(it, accumulated) }; accumulated = 0L }
     private fun account(now:Long=SystemClock.elapsedRealtime()) {
         val delta=if(lastTick==0L)0L else (now-lastTick).coerceIn(0L,6000L);lastTick=now
-        if(wasPlaying){if(scrobbleStarted==0L)scrobbleStarted=System.currentTimeMillis()/1000L;accumulated+=delta;playElapsed+=delta;if(!playCounted&&playElapsed>=com.abhi.ganasuno.data.Batch10.PLAY_THRESHOLD_MS){activeSong?.let{LibraryStore.countPlay(it);playCounted=true}}}
+        if(wasPlaying){if(scrobbleStarted==0L)scrobbleStarted=System.currentTimeMillis()/1000L;accumulated+=delta;playElapsed+=delta;if(!playCounted&&playElapsed>=com.abhi.ganasuno.data.Batch10.PLAY_THRESHOLD_MS){activeSong?.takeIf { activeSongOwner == LibraryStore.accountUid }?.let{LibraryStore.countPlay(it);playCounted=true}}}
     }
     private fun track(item:androidx.media3.common.MediaItem?){
         account();flush();playElapsed=0;playCounted=false;scrobbleStarted=0L;scrobbled=false
+        activeSongOwner = LibraryStore.accountUid
         activeSong=item?.let{Song(it.mediaId,it.mediaMetadata.title?.toString().orEmpty(),it.mediaMetadata.artist?.toString().orEmpty(),"",it.mediaMetadata.artworkUri?.toString().orEmpty(),it.mediaMetadata.extras?.getBoolean("live")==true,it.mediaMetadata.extras?.getString("localUri").orEmpty(),it.mediaMetadata.albumTitle?.toString().orEmpty())}
     }
     private val tracking = object : Runnable {
@@ -263,9 +303,16 @@ class PlaybackService : MediaSessionService() {
                     if (reason == Player.TIMELINE_CHANGE_REASON_PLAYLIST_CHANGED) invalidateMix()
                 }
                 override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
-                    if (!playWhenReady) pendingNext = null
+                    if (!playWhenReady) invalidateMix()
+                }
+                override fun onPlaybackStateChanged(playbackState: Int) {
+                    if (playbackState == Player.STATE_IDLE) invalidateMix()
                 }
                 override fun onMediaItemTransition(mediaItem: androidx.media3.common.MediaItem?, reason:Int){
+                    account()
+                    if (reason == Player.MEDIA_ITEM_TRANSITION_REASON_SEEK && playElapsed in 1..29_999 &&
+                        activeSongOwner == LibraryStore.accountUid && activeSong?.id != mediaItem?.mediaId
+                    ) activeSong?.takeUnless { it.live }?.let { LibraryStore.earlySkip(it.id) }
                     invalidateMix()
                     mediaItem?.mediaId?.let { id ->
                         recentMixIds.remove(id)

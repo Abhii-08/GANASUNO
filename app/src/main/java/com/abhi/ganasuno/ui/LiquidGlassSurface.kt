@@ -124,8 +124,8 @@ class LiquidGlassSurface @JvmOverloads constructor(context: Context, attrs: Attr
         if(!selectionX.isNaN()&&selected!=null){
             val left=selectionX-min(0f,stretch);val right=selectionX+selectionWidth+max(0f,stretch)
             val rect=RectF(left,dp(5f),right,h-dp(5f));val sr=rect.height()/2
-            paint.color=if(dark)0x28ffffff else 0x22000000;canvas.drawRoundRect(rect,sr,sr,paint)
-            paint.style=Paint.Style.STROKE;paint.strokeWidth=dp(.8f);paint.color=if(dark)0x47ffffff else 0x33ffffff;canvas.drawRoundRect(rect,sr,sr,paint);paint.style=Paint.Style.FILL
+            paint.color=if(dark)0x268ec5ff else 0x2474a6d8;canvas.drawRoundRect(rect,sr,sr,paint)
+            paint.style=Paint.Style.STROKE;paint.strokeWidth=dp(.8f);paint.color=if(dark)0x558ec5ff else 0x4076a7d8;canvas.drawRoundRect(rect,sr,sr,paint);paint.style=Paint.Style.FILL
         }
         canvas.restoreToCount(save)
         paint.style=Paint.Style.STROKE;paint.strokeWidth=dp(.8f)
@@ -158,7 +158,7 @@ class LiquidGlassDock(private val content:View,private val dock:View,private val
         }.getOrDefault(intArrayOf(Color.TRANSPARENT,Color.TRANSPARENT));nav.setArtwork(colors);mini.setArtwork(colors);refresh()
     }
     fun tabs(buttons:List<TextView>,index:Int){
-        buttons.forEachIndexed{i,v->val chosen=i==index;val color=if(dark)if(chosen)0xffc4c4c4.toInt() else 0xffa0a0a0.toInt() else if(chosen)0xff303030.toInt() else 0xff595959.toInt();v.isSelected=chosen;v.alpha=1f;v.setTextColor(color);v.compoundDrawableTintList=ColorStateList.valueOf(color);v.setTypeface(null,android.graphics.Typeface.NORMAL)}
+        buttons.forEachIndexed{i,v->val chosen=i==index;val color=if (chosen) androidx.core.content.ContextCompat.getColor(v.context, if (dark) com.abhi.ganasuno.R.color.ice_blue else com.abhi.ganasuno.R.color.brand_primary) else if (dark) 0xffbbbbbf.toInt() else 0xff595959.toInt();v.isSelected=chosen;v.alpha=1f;v.setTextColor(color);v.compoundDrawableTintList=ColorStateList.valueOf(color);v.setTypeface(null,android.graphics.Typeface.NORMAL)}
         nav.select(buttons.getOrNull(index),true);refresh()
     }
 }

@@ -26,7 +26,8 @@ class GenreGlassCard(context: Context, title: String, color: Int, artwork: Int) 
         GradientDrawable(direction, colors).apply { cornerRadius = dp(18).toFloat() }
 
     init {
-        val base = rounded(intArrayOf(blend(color, Color.WHITE, .15f), blend(color, color, 0f), blend(color, Color.BLACK, .35f)), GradientDrawable.Orientation.TL_BR)
+        val titanium = blend(0xff101c2e.toInt(), color, .38f)
+        val base = rounded(intArrayOf(blend(titanium, Color.WHITE, .15f), titanium, blend(titanium, Color.BLACK, .32f)), GradientDrawable.Orientation.TL_BR)
         val reflection = rounded(intArrayOf(0x35ffffff, 0x03ffffff, 0x00ffffff), GradientDrawable.Orientation.TOP_BOTTOM)
         val edge = rounded(intArrayOf(Color.TRANSPARENT, Color.TRANSPARENT), GradientDrawable.Orientation.TOP_BOTTOM).apply {
             setStroke(dp(1), 0x44ffffff)
@@ -41,7 +42,7 @@ class GenreGlassCard(context: Context, title: String, color: Int, artwork: Int) 
             setImageResource(artwork)
             scaleType = ImageView.ScaleType.FIT_CENTER
             importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
-            alpha = .94f
+            alpha = .82f
         }
         addView(art, LayoutParams(dp(98), dp(98), Gravity.END or Gravity.TOP).apply {
             marginEnd = dp(3); topMargin = dp(1)

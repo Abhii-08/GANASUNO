@@ -6,26 +6,26 @@ FLIP=(ROOT/'app/src/main/java/com/abhi/ganasuno/ui/AnimatedPlaylistGreeting.kt')
 class HomeHeaderFlip(unittest.TestCase):
     def test_home_only_binding(self):
         home=MAIN.split('private fun home() {',1)[1].split('private fun offlineHome()',1)[0]
-        self.assertIn('homeGreetingActive = true\n        refreshPlaylistGreeting()',home)
-        self.assertEqual(MAIN.count('homeGreetingActive = true'),1)
-        self.assertIn('if (!homeGreetingActive || page != "Home") return',MAIN)
-        self.assertIn('playbackSource(controller?.currentMediaItem)',MAIN)
-        self.assertNotIn('Good morning',home)
+        self.assertIn('playlistGreeting.bind()',home)
+        self.assertEqual(MAIN.count('playlistGreeting.bind()'),1)
+        self.assertIn('b.homeProfile.visibility=if(next=="Home")View.VISIBLE else View.GONE',MAIN)
     def test_disable_on_other_screens(self):
-        self.assertIn('private fun stopHomeGreeting() { homeGreetingActive = false; playlistGreeting.unbind() }',MAIN)
+        self.assertIn('private fun stopHomeGreeting() { playlistGreeting.unbind() }',MAIN)
         for prefix in ['private fun selectPage(next:String){\n        ','private fun showToolsContent(){','private fun showLocalList(list:List<Song>,title:String,playlist:String?=null){\n        ']:
             self.assertIn(prefix+'clearPlaylistGreeting()',MAIN)
         self.assertIn('private fun showSongContent(){stopHomeGreeting()',MAIN)
-        self.assertIn('b.sectionTitle.text = if (video) "Video results" else "Search results"',MAIN)
-    def test_metadata_refresh(self):
-        self.assertIn('onMediaMetadataChanged(mediaMetadata: MediaMetadata) { refreshPlaylistGreeting() }',MAIN)
-        self.assertIn('onTimelineChanged(timeline: androidx.media3.common.Timeline, reason: Int) { refreshPlaylistGreeting() }',MAIN)
-        self.assertIn('val item = c.currentMediaItem\n        refreshPlaylistGreeting()',MAIN)
+    def test_account_refresh(self):
+        self.assertIn('homeAuth?.currentUser?.takeUnless { it.isAnonymous }',MAIN)
+        self.assertIn('homeAuth?.addAuthStateListener(homeAuthListener)',MAIN)
+        self.assertIn('homeAuth?.removeAuthStateListener(homeAuthListener)',MAIN)
+        self.assertIn('playlistGreeting.updateUsername(username)',MAIN)
+        self.assertIn('setImageResource(if (initial == null) R.drawable.ic_profile else 0)',MAIN)
+    def test_playback_source_is_preserved(self):
         self.assertIn('startQueue(songs, index, displayedSource)',MAIN)
         self.assertIn('saved.sources.getOrNull(it.index)',MAIN)
     def test_only_header_view_and_no_layout_mutation(self):
         self.assertIn('AnimatedPlaylistGreeting(b.headerFlipCard, b.sectionTitle, b.sectionSubtitle)',MAIN)
-        self.assertIn('title.maxLines = 1',FLIP)
+        self.assertIn('title.maxLines = 2',FLIP)
         self.assertIn('title.maxLines = originalMaxLines',FLIP)
         self.assertIn('height = originalTitleHeight',FLIP)
         self.assertNotIn('setBackground',FLIP)

@@ -35,13 +35,13 @@ object GlassFeatureStyle {
     fun surface(c: Context, radius: Int = 24): Drawable {
         val dark = dark(c)
         return LayerDrawable(arrayOf(
-            shape(c,if(dark) intArrayOf(0x98282830.toInt(),0xa0111115.toInt()) else intArrayOf(0xf8ffffff.toInt(),0xdde9edf2.toInt()),radius),
+            shape(c,if(dark) intArrayOf(0xc0252529.toInt(),0xa0101c2e.toInt()) else intArrayOf(0xf8ffffff.toInt(),0xdde9edf2.toInt()),radius),
             shape(c,if(dark) intArrayOf(0x14ffffff,0x00ffffff,0x09ffffff) else intArrayOf(0x80ffffff.toInt(),0x00ffffff,0x18ffffff),radius,if(dark)0x2affffff else 0x317a8290)
         ))
     }
-    fun dialog(c:Context): Drawable = shape(c,if(dark(c))intArrayOf(0xff272731.toInt(),0xff161619.toInt()) else intArrayOf(Color.WHITE,0xffeff1f5.toInt()),28,if(dark(c))0x40ffffff else 0x337a8290)
+    fun dialog(c:Context): Drawable = shape(c,if(dark(c))intArrayOf(0xff252529.toInt(),0xff101c2e.toInt()) else intArrayOf(Color.WHITE,0xffeff1f5.toInt()),28,if(dark(c))0x40ffffff else 0x337a8290)
     fun ripple(c: Context,radius: Int = 24): Drawable = RippleDrawable(ColorStateList.valueOf(if(dark(c))0x25ffffff else 0x19000000),null,shape(c,intArrayOf(Color.WHITE,Color.WHITE),radius))
-    fun ambient(c:Context): Drawable = if(dark(c)) GradientDrawable(GradientDrawable.Orientation.TL_BR,intArrayOf(0xff000000.toInt(),0xff10121d.toInt(),0xff110e17.toInt(),0xff000000.toInt())) else GradientDrawable(GradientDrawable.Orientation.TL_BR,intArrayOf(0xfff9f9fc.toInt(),0xffedf1f8.toInt(),0xfff4edf3.toInt(),0xfffafafc.toInt()))
+    fun ambient(c:Context): Drawable = if(dark(c)) GradientDrawable(GradientDrawable.Orientation.TL_BR,intArrayOf(0xff000000.toInt(),0xff101c2e.toInt(),0xff080f1a.toInt(),0xff000000.toInt())) else GradientDrawable(GradientDrawable.Orientation.TL_BR,intArrayOf(0xfff9f9fc.toInt(),0xffedf1f8.toInt(),0xfff4edf3.toInt(),0xfffafafc.toInt()))
     fun icon(c:Context,color:Int):Drawable = LayerDrawable(arrayOf(
         shape(c,intArrayOf(ColorUtils.blendARGB(color,Color.WHITE,.17f),color,ColorUtils.blendARGB(color,Color.BLACK,.16f)),15),
         shape(c,intArrayOf(0x26ffffff,0x00ffffff,0x09ffffff),15,0x40ffffff)
@@ -68,9 +68,10 @@ object GlassFeatureStyle {
             group=="More ways to explore" && t=="moods and genres" -> f(R.drawable.glass_feature_compass,0xff98743f)
             group=="Library" && t=="collection" -> f(R.drawable.glass_feature_collection,0xff98743f)
             group=="Library" && t=="listening" -> f(R.drawable.glass_feature_history,0xff526e9b)
-            group=="Library" && t=="storage" -> f(R.drawable.glass_feature_storage,0xff4f718b)
+            group=="Library" && t=="settings" -> f(R.drawable.glass_feature_sliders,0xff385574)
+            group=="Library" && t=="storage & backups" -> f(R.drawable.glass_feature_storage,0xff4f718b)
             t=="favourites" -> f(R.drawable.glass_feature_heart,0xffa43f65)
-            t=="offline audio" || t=="offline downloads" || t=="offline music" || t.startsWith("download") -> f(R.drawable.glass_feature_download,0xff3e639b)
+            t=="downloads" || t=="offline audio" || t=="offline downloads" || t=="offline music" || t.startsWith("download") -> f(R.drawable.glass_feature_download,0xff3e639b)
             t=="import audio" || t.startsWith("import") -> f(R.drawable.glass_feature_upload,0xff7452a3)
             t=="artists and albums" || t=="artists" -> f(R.drawable.glass_feature_people,0xff2c797c)
             t=="favourite collections" -> f(R.drawable.glass_feature_collection,0xff98743f)
@@ -110,7 +111,7 @@ object GlassFeatureStyle {
     }
 }
 
-class GlassFeatureCard(context: Context, group:String, title:String, detail:String, reduced:Boolean, action:()->Unit) : LinearLayout(context) {
+class GlassFeatureCard(context: Context, group:String, title:String, detail:String, reduced:Boolean, quiet:Boolean=false, action:()->Unit) : LinearLayout(context) {
     private fun dp(n:Int)=GlassFeatureStyle.dp(context,n)
     private val baseDescription="$title. $detail"
     private val statusLabel=TextView(context).apply {
@@ -124,13 +125,21 @@ class GlassFeatureCard(context: Context, group:String, title:String, detail:Stri
         contentDescription=if(value==null)baseDescription else "$baseDescription. $label"
     }
     init {
-        orientation=HORIZONTAL; gravity=Gravity.CENTER_VERTICAL; minimumHeight=dp(76)
-        setPadding(dp(13),dp(11),dp(12),dp(11)); background=GlassFeatureStyle.surface(context)
+        orientation=HORIZONTAL; gravity=Gravity.CENTER_VERTICAL; minimumHeight=dp(if(quiet) 60 else 72)
+        setPadding(dp(13),dp(11),dp(12),dp(11)); background=GlassFeatureStyle.surface(context, if(quiet) 16 else 24)
         foreground=GlassFeatureStyle.ripple(context); isClickable=true; isFocusable=true
         contentDescription="$title. $detail"; elevation=dp(1).toFloat()
         val feature=GlassFeatureStyle.feature(group,title)
+        val library = group == "Library"
         val icon=ImageView(context).apply {
-            background=GlassFeatureStyle.icon(context,feature.color); setImageResource(feature.art)
+            setImageResource(feature.art)
+            if (quiet || library) {
+                background = GlassFeatureStyle.surface(context, 14)
+                val tint = if (feature.art == R.drawable.glass_feature_heart && GlassFeatureStyle.dark(context)) R.color.baby_pink else R.color.brand_primary
+                imageTintList = ColorStateList.valueOf(androidx.core.content.ContextCompat.getColor(context, tint))
+            } else {
+                background = GlassFeatureStyle.icon(context,feature.color)
+            }
             scaleType=ImageView.ScaleType.FIT_CENTER;setPadding(dp(11),dp(11),dp(11),dp(11))
             importantForAccessibility=View.IMPORTANT_FOR_ACCESSIBILITY_NO
         }

@@ -11,6 +11,7 @@ class GanasunoApp : Application() {
         com.abhi.ganasuno.data.CrashRecord.install(this)
         Prefs.init(this)
         com.abhi.ganasuno.data.LibraryStore.init(this)
+        com.abhi.ganasuno.data.CloudLibrarySync.initialize(this)
         androidx.appcompat.app.AppCompatDelegate.setDefaultNightMode(com.abhi.ganasuno.data.LibraryStore.option("theme", 2))
         NewPipe.init(NpDownloader())
         runCatching {

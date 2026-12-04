@@ -64,19 +64,16 @@ class SearchBrowseView(private val context: Context, private val target: LinearL
         val panel = column().apply { setPadding(dp(20), dp(4), dp(20), dp(16)) }
         target.addView(panel, LinearLayout.LayoutParams(-1, -2))
         val heading = row().apply { gravity = Gravity.CENTER_VERTICAL }
-        heading.addView(label("Frequently Searched", 21f, true), weighted())
+        val queries = history.take(15)
+        if (queries.isNotEmpty()) heading.addView(label("Frequently Searched", 21f, true), weighted())
+        else heading.gravity = Gravity.END
         val historyButton = label("History", 13f, true).apply {
             setPadding(dp(12), dp(10), dp(12), dp(10)); minHeight = dp(48); gravity = Gravity.CENTER; background = androidx.core.content.ContextCompat.getDrawable(context, R.drawable.glass_profile_field); setTextColor(if ((context.resources.configuration.uiMode and android.content.res.Configuration.UI_MODE_NIGHT_MASK) == android.content.res.Configuration.UI_MODE_NIGHT_YES) 0xffc4c4c4.toInt() else 0xff595959.toInt())
         }
         action(historyButton, "Open search history", showHistory)
         heading.addView(historyButton)
         panel.addView(heading)
-        val queries = history.take(15)
-        if (queries.isEmpty()) {
-            panel.addView(label("Your frequent searches will appear here. Try a category below.", 14f).apply {
-                setPadding(0, dp(6), 0, dp(14)); alpha = .8f
-            })
-        } else {
+        if (queries.isNotEmpty()) {
             val cards = row()
             queries.forEach { query ->
                 val song = saved.firstOrNull { it.title.equals(query, true) || it.artist.equals(query, true) }

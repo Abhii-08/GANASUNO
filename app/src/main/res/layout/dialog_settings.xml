@@ -124,24 +124,5 @@
             android:layout_height="wrap_content"
             android:text="@string/normalize_volume" />
 
-        <TextView
-            android:id="@+id/sleepHeader"
-            style="@style/SettingsHeader"
-            android:text="@string/sleep_timer" />
-
-        <TextView
-            android:id="@+id/sleepStatus"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:textAppearance="?attr/textAppearanceBodyMedium" />
-
-        <com.google.android.material.button.MaterialButton
-            android:id="@+id/btnSleep"
-            style="@style/Widget.Material3.Button.TonalButton"
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="4dp"
-            android:layout_marginBottom="16dp"
-            android:text="@string/set_sleep_timer" />
     </LinearLayout>
 </ScrollView>

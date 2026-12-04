@@ -45,7 +45,7 @@ object SmartSettingIndicators {
             "App language" -> listOf("","en","ar","he").indexOf(androidx.appcompat.app.AppCompatDelegate.getApplicationLocales().toLanguageTags())
             "Content country" -> opt("country")
             "Home source" -> opt("home_source")
-            "Home result limit" -> index(opt("home_limit",30),10,20,30,50,100)
+            "Discovery result limit" -> index(opt("home_limit",30),10,20,30,50,100)
             "Library layout" -> opt("ui_grid")
             "Video results" -> opt("video_mode")
             "Schedule" -> index(opt("backup_days"),0,1,7,30)
@@ -88,14 +88,14 @@ object SmartSettingIndicators {
         "Video playback mode" -> if(opt("video_mode")==1)"Video player" else "Audio only"
         "Equalizer" -> "Saved preference: ${flag("eq_enabled")}"
         "10-band software EQ" -> "Saved preference: ${flag("dsp_eq")}"
-        "Stereo rotation & delay" -> "Rotation ${flag("rotate")} · Delay ${if(opt("delay_ms")==0)"Off" else "${opt("delay_ms")} ms"}"
+        "8D Audio & Delay" -> "Rotation ${flag("rotate")} · Delay ${if(opt("delay_ms")==0)"Off" else "${opt("delay_ms")} ms"}"
         "Reverb and preamp" -> "Reverb ${listOf("Off","Small room","Medium room","Large room","Medium hall","Large hall","Plate","Cathedral").getOrNull(opt("reverb"))?:"Custom"} · ${opt("preamp")} dB"
         "Player style" -> listOf("Classic","Expressive","Mesh","Waveform").getOrNull(opt("player_style"))
         "Animated artwork" -> listOf("Off","Rotation","Imported artwork").getOrNull(opt("animated_art"))
         "Theme" -> when(opt("theme",2)){-1->"System";1->"Light";2->"Dark";else->null}
         "Theme colours" -> listOf("Default","Wallpaper","Green","Orange","Pink","Titanium Grey","Custom").getOrNull(opt("palette"))
         "Language and RTL" -> listOf("Device direction","Left to right","Right to left").getOrNull(opt("rtl_preview"))
-        "Country & home feed" -> "${listOf("India","USA","UK","Japan","South Korea","Germany").getOrNull(opt("country"))?:"Custom"} · ${opt("home_limit",30)} results"
+        "Country & discovery feed" -> "${listOf("India","USA","UK","Japan","South Korea","Germany").getOrNull(opt("country"))?:"Custom"} · ${opt("home_limit",30)} results"
         "Playback cache" -> "Saved preference: ${flag("media_cache")} · ${opt("media_cache_mib",64)} MiB"
         "Stop service on exit" -> if(opt("stop_on_exit")==1)"Stop service" else "Keep playing"
         else -> null

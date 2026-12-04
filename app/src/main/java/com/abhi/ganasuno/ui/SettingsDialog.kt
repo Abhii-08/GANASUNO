@@ -12,14 +12,14 @@ import com.abhi.ganasuno.databinding.DialogSettingsBinding
 import com.abhi.ganasuno.player.PlayerHub
 import com.abhi.ganasuno.player.SleepTimer
 
-/** Settings: audio quality, audio language, video quality, silence skip, normalize, sleep timer. */
+/** Settings: audio quality, audio language, video quality, silence skip and normalization. */
 object SettingsDialog {
-    fun show(activity: Activity, includeSleepTimer:Boolean=true) {
+    fun show(activity: Activity) {
         val b = DialogSettingsBinding.inflate(activity.layoutInflater)
 
         // Keep native radio/switch semantics and all existing preference callbacks.
         val dark=GlassFeatureStyle.dark(activity)
-        val neutral=if(dark)0xffc4c4c4.toInt() else 0xff404a58.toInt()
+        val neutral=androidx.core.content.ContextCompat.getColor(activity,R.color.brand_primary)
         val muted=if(dark)0xff71717b.toInt() else 0xff9299a3.toInt()
         val states=arrayOf(intArrayOf(android.R.attr.state_checked),intArrayOf())
         val tint=ColorStateList(states,intArrayOf(neutral,muted))
@@ -43,8 +43,6 @@ object SettingsDialog {
             toggle.trackTintList=tint
             toggle.setTextColor(GlassFeatureStyle.primary(activity))
         }
-        b.btnSleep.backgroundTintList=ColorStateList.valueOf(if(dark)0xff35353d.toInt() else 0xffe2e6ed.toInt())
-        b.btnSleep.setTextColor(GlassFeatureStyle.primary(activity))
 
         // ---- audio quality
         b.groupQuality.check(
@@ -121,19 +119,10 @@ object SettingsDialog {
             PlayerHub.applyNormalize()
         }
 
-        // ---- sleep timer: same action used by the full-player shortcut.
-        fun refreshSleep() { b.sleepStatus.text = sleepLabel() }
-        refreshSleep()
-        if(!includeSleepTimer){
-            b.sleepHeader.visibility=android.view.View.GONE
-            b.sleepStatus.visibility=android.view.View.GONE
-            b.btnSleep.visibility=android.view.View.GONE
-        }
-        b.btnSleep.setOnClickListener { showSleepTimer(activity){refreshSleep()} }
 
         MaterialAlertDialogBuilder(activity)
             .setBackground(GlassFeatureStyle.dialog(activity))
-            .setTitle(R.string.settings)
+            .setTitle("Audio & video quality")
             .setView(b.root)
             .setPositiveButton(R.string.close, null)
             .show()

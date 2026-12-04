@@ -22,6 +22,10 @@ jobs:
 
       - uses: gradle/actions/setup-gradle@v4
 
+      - uses: ./.github/actions/android-firebase-config
+        with:
+          config: ${{ secrets.FIREBASE_ANDROID_CONFIG_B64 }}
+
       - name: Build Release APK
         run: |
           chmod +x gradlew

@@ -77,6 +77,9 @@
         <service android:name=".data.BlogJob" android:permission="android.permission.BIND_JOB_SERVICE" android:exported="true" />
         <service android:name=".data.UpdateJob" android:permission="android.permission.BIND_JOB_SERVICE" android:exported="true" />
         <service android:name=".data.BackupJob" android:permission="android.permission.BIND_JOB_SERVICE" android:exported="true" />
+        <service android:name=".data.CloudLibraryJob"
+            android:permission="android.permission.BIND_JOB_SERVICE"
+            android:exported="false" />
         <service
             android:name=".player.PlaybackService"
             android:exported="true"

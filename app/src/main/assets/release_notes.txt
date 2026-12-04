@@ -1,4 +1,4 @@
-GANASUNO 1.1
+GANASUNO 1.2
 
 Stable update checks use GitHub Releases. Automatic checks are optional. Android prompts before installing an update. Release notes and corresponding source will accompany the public APK.
 

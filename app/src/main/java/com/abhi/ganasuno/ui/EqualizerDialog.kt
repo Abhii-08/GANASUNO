@@ -4,7 +4,9 @@ package com.abhi.ganasuno.ui
 
 import android.app.Activity
 import android.media.audiofx.Equalizer
-import android.widget.LinearLayout
+import android.widget.ScrollView
+import com.google.android.material.button.MaterialButton
+import com.google.android.material.materialswitch.MaterialSwitch
 import android.widget.SeekBar
 import android.widget.TextView
 import android.widget.Toast
@@ -18,5 +20,102 @@ object EqualizerDialog {
     private var sessionId=0
     fun release(){runCatching{eq?.release()};eq=null;sessionId=0}
     fun apply(){val id=PlayerHub.player?.audioSessionId?:return;if(id<=0)return;if(eq==null||sessionId!=id){release();runCatching{eq=Equalizer(0,id);sessionId=id}};eq?.let{e->runCatching{for(i in 0 until e.numberOfBands.toInt())e.setBandLevel(i.toShort(),LibraryStore.option("eq_$i").coerceIn(e.bandLevelRange[0].toInt(),e.bandLevelRange[1].toInt()).toShort());e.enabled=LibraryStore.option("eq_enabled")==1}}}
-    fun show(a:Activity){apply();val e=eq;if(e==null){Toast.makeText(a,"Equalizer unavailable. Start a song first.",Toast.LENGTH_LONG).show();return};val layout=LinearLayout(a).apply{orientation=LinearLayout.VERTICAL;setPadding(24,12,24,12)};val enabled=android.widget.Switch(a).apply{isChecked=e.enabled;text="Enable equalizer · ${SmartSettingIndicators.onOff(isChecked)}";setOnCheckedChangeListener{_,v->LibraryStore.option("eq_enabled",if(v)1 else 0,true);runCatching{e.enabled=v};text="Enable equalizer · ${SmartSettingIndicators.onOff(e.enabled)}"}};layout.addView(enabled);val presets=android.widget.Button(a).apply{text="Device EQ presets";setOnClickListener{val names=(0 until e.numberOfPresets.toInt()).map{e.getPresetName(it.toShort())};if(names.isEmpty())Toast.makeText(a,"No hardware presets",Toast.LENGTH_SHORT).show()else MaterialAlertDialogBuilder(a).setTitle("Equalizer presets").setItems(names.toTypedArray()){_,i->runCatching{e.usePreset(i.toShort());for(band in 0 until e.numberOfBands.toInt())LibraryStore.option("eq_$band",e.getBandLevel(band.toShort()).toInt(),true);LibraryStore.option("eq_enabled",1,true);e.enabled=true;Toast.makeText(a,"Preset saved; reopen equalizer to see curve",Toast.LENGTH_SHORT).show()}}.show()}};layout.addView(presets);val min=e.bandLevelRange[0].toInt();val max=e.bandLevelRange[1].toInt();for(i in 0 until e.numberOfBands.toInt()){val label=TextView(a);layout.addView(label);val bar=SeekBar(a);layout.addView(bar);bar.max=max-min;bar.progress=e.getBandLevel(i.toShort()).toInt()-min;fun title(level:Int){label.text="${e.getCenterFreq(i.toShort())/1000} Hz · ${level/100.0} dB"};title(bar.progress+min);bar.setOnSeekBarChangeListener(object:SeekBar.OnSeekBarChangeListener{override fun onProgressChanged(b:SeekBar?,p:Int,f:Boolean){val v=p+min;title(v);if(f){LibraryStore.option("eq_$i",v,true);runCatching{e.setBandLevel(i.toShort(),v.toShort())}}};override fun onStartTrackingTouch(b:SeekBar?){};override fun onStopTrackingTouch(b:SeekBar?){}})};val scroll=android.widget.ScrollView(a).apply{addView(layout)};MaterialAlertDialogBuilder(a).setTitle("Device equalizer").setView(scroll).setNeutralButton("Flat"){_,_->for(i in 0 until e.numberOfBands.toInt())LibraryStore.option("eq_$i",0,true);apply()}.setPositiveButton("Close",null).show()}
+    fun show(activity: Activity, openSystemPanel: () -> Unit) {
+        apply()
+        val device = eq
+        if (device == null) {
+            MaterialAlertDialogBuilder(activity).setTitle("Device equalizer")
+                .setMessage("Device equalizer unavailable. Start a song to open a playback session.")
+                .setNeutralButton("Android audio effects") { _, _ -> openSystemPanel() }
+                .setPositiveButton("Close", null).show()
+            return
+        }
+        val panel = AudioControlStyle.panel(activity)
+        val minimum = device.bandLevelRange[0].toInt()
+        val maximum = device.bandLevelRange[1].toInt()
+        val enabled = MaterialSwitch(activity).apply {
+            text = "Enable device equalizer"
+            isChecked = device.enabled
+            minimumHeight = GlassFeatureStyle.dp(activity, 48)
+            setOnCheckedChangeListener { _, checked ->
+                LibraryStore.option("eq_enabled", if (checked) 1 else 0, true)
+                runCatching { device.enabled = checked }
+            }
+        }
+        panel.addView(enabled)
+
+        fun action(title: String, onClick: () -> Unit) {
+            panel.addView(MaterialButton(activity).apply {
+                text = title
+                isAllCaps = false
+                setOnClickListener { onClick() }
+            })
+        }
+
+        val bands = mutableListOf<SeekBar>()
+        action("Device EQ presets") {
+            val names = Array(device.numberOfPresets.toInt()) { device.getPresetName(it.toShort()) }
+            if (names.isEmpty()) {
+                Toast.makeText(activity, "No hardware presets", Toast.LENGTH_SHORT).show()
+            } else {
+                MaterialAlertDialogBuilder(activity).setTitle("Equalizer presets")
+                    .setItems(names) { _, preset ->
+                        runCatching {
+                            device.usePreset(preset.toShort())
+                            device.enabled = true
+                            enabled.isChecked = true
+                            bands.forEachIndexed { index, slider ->
+                                val level = device.getBandLevel(index.toShort()).toInt()
+                                LibraryStore.option("eq_$index", level, true)
+                                slider.progress = level - minimum
+                            }
+                        }.onFailure { Toast.makeText(activity, "Preset unavailable", Toast.LENGTH_SHORT).show() }
+                    }.setNegativeButton("Cancel", null).show()
+            }
+        }
+        action("Flat") {
+            bands.forEachIndexed { index, slider ->
+                val level = 0.coerceIn(minimum, maximum)
+                LibraryStore.option("eq_$index", level, true)
+                runCatching { device.setBandLevel(index.toShort(), level.toShort()) }
+                slider.progress = level - minimum
+            }
+        }
+        action("Android audio effects", openSystemPanel)
+
+        repeat(device.numberOfBands.toInt()) { index ->
+            val band = index.toShort()
+            val hz = device.getCenterFreq(band) / 1000
+            val label = TextView(activity)
+            fun render(level: Int) { label.text = "$hz Hz · ${level / 100.0} dB" }
+            panel.addView(label)
+            val slider = SeekBar(activity).apply {
+                AudioControlStyle.slider(this)
+                max = maximum - minimum
+                progress = device.getBandLevel(band).toInt() - minimum
+                contentDescription = "$hz Hz equalizer band"
+                render(progress + minimum)
+                setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                    override fun onProgressChanged(bar: SeekBar?, progress: Int, fromUser: Boolean) {
+                        val level = progress + minimum
+                        render(level)
+                        if (fromUser) {
+                            LibraryStore.option("eq_$index", level, true)
+                            runCatching { device.setBandLevel(band, level.toShort()) }
+                        }
+                    }
+
+                    override fun onStartTrackingTouch(bar: SeekBar?) = Unit
+                    override fun onStopTrackingTouch(bar: SeekBar?) = Unit
+                })
+            }
+            bands.add(slider)
+            panel.addView(slider)
+        }
+        MaterialAlertDialogBuilder(activity).setBackground(GlassFeatureStyle.dialog(activity))
+            .setTitle("Device equalizer")
+            .setView(ScrollView(activity).apply { addView(panel) })
+            .setPositiveButton("Close", null).show()
+    }
+
 }

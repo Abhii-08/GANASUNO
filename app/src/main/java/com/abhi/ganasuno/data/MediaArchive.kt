@@ -22,8 +22,18 @@ object MediaArchive {
         return total
     }
     @Synchronized fun write(c:Context,out:OutputStream,settings:String?=null) {
-        val metadata=LibraryStore.backup().toByteArray(Charsets.UTF_8);require(metadata.size<=META_LIMIT)
-        val files=directory(c).listFiles().orEmpty().filter{it.isFile&&filename.matches(it.name)}
+        val snapshot = synchronized(LibraryStore) {
+            val uid = LibraryStore.accountUid
+            val allowed = if (uid == null) null else LibraryStore.list("local").map {
+                android.net.Uri.parse(it.localUri).lastPathSegment
+            }.toSet()
+            LibraryStore.backup().toByteArray(Charsets.UTF_8) to allowed
+        }
+        val (metadata, allowed) = snapshot
+        require(metadata.size <= META_LIMIT)
+        val files = directory(c).listFiles().orEmpty().filter {
+            it.isFile && filename.matches(it.name) && (allowed == null || it.name in allowed)
+        }
         require(files.size<=1000&&files.all{it.length() in 1..FILE_LIMIT}&&files.sumOf{it.length()}<=TOTAL_LIMIT){"Backup exceeds 1 GB / 1000 audio files"}
         val manifest=files.associate{f->val actual=f.inputStream().use{AudioReceipts.digest(it)};val saved=AudioReceipts.read(c.filesDir,f.name);require(saved==null||actual==saved){"Audio checksum mismatch: ${f.name}"};f.name to actual}
         ZipOutputStream(out).use{zip->
@@ -34,6 +44,7 @@ object MediaArchive {
         }
     }
     @Synchronized fun restore(c:Context,input:InputStream,validateSettings:(String)->Unit={},applySettings:(String)->Unit={}):Int {
+        val owner = LibraryStore.accountUid
         val stage=File(c.filesDir,"restore-${UUID.randomUUID()}").apply{check(mkdirs())}
         val created=mutableListOf<File>();var committed=false
         try {
@@ -64,7 +75,11 @@ object MediaArchive {
                 else {created.add(dest);f.copyTo(dest,overwrite=false)}
             }
             manifest?.forEach{(n,r)->val old=AudioReceipts.read(c.filesDir,n);require(old==null||old==r){"Existing receipt mismatch"};if(old==null){created.add(AudioReceipts.file(c.filesDir,n));AudioReceipts.write(c.filesDir,n,r)}}
-            LibraryStore.restore(raw);committed=true;settings?.let(applySettings)
+            synchronized(LibraryStore) {
+                LibraryStore.restoreFor(owner, raw)
+                committed = true
+                settings?.let(applySettings)
+            }
             return names.count{it.startsWith("audio/")}
         } finally {if(!committed)created.forEach{it.delete()};stage.deleteRecursively()}
     }

@@ -32,7 +32,7 @@ A native Android music player with a premium glass-inspired interface, personali
 
 ## A better way to listen
 
-GANASUNO brings music discovery, an organized library, expressive Now Playing screens and detailed sound controls together in one Android project. The v1.1 public launch is planned to build on the internal v45.0 development baseline, with release distribution and updater integration added before publication.
+GANASUNO brings music discovery, an organized library, expressive Now Playing screens and detailed sound controls together in one Android project. The v1.2 candidate adds account profiles, personalized recommendations, account-scoped sync and a shared playlist experience. See the [v1.2 release notes](docs/releases/v1.2.md) and [Phase 4 verification report](docs/V12_PHASE4_RELEASE_REPORT.md).
 
 ## Features
 
@@ -391,7 +391,7 @@ The retained [200-feature status matrix](docs/FEATURE_STATUS_200.csv) records ea
 
 ## Installation
 
-The signed public v1.1 APK is **not yet available**. Once published, open [GitHub Releases](https://github.com/Abhii-08/GANASUNO/releases), select the latest stable release, download `GANASUNO.apk` and follow the Android installation prompt. Allow installation from the trusted source only when necessary. The repository exists; the download link activates only after the first signed release.
+The current published APK is [GANASUNO v1.1](https://github.com/Abhii-08/GANASUNO/releases/tag/V1.1). The v1.2 candidate is under review. For a verified upgrade, export a local backup, check confirmed Cloud Sync status and install the permanently signed APK over the existing app. See the [installation and upgrade notes](docs/releases/v1.2.md).
 
 Requirements: Android 8.0 (API 26) or newer, internet for online features, and local storage for downloads. A debug APK can be built from source for testing (see below). A debug-to-release signature mismatch may require a separate migration; back up data before uninstalling anything.
 
@@ -404,6 +404,8 @@ GitHub Actions compiles and checks pushes. After maintainer approval, a stable v
 Public version name: `1.1`. Launch versionCode: `112`. Retain the same application ID and signing certificate for all compatible upgrades. Store signing credentials in protected GitHub Actions Secrets, never in source. Publish only tested releases.
 
 ## Privacy
+
+Account, sync and optional integration data are covered in the [v1.2 privacy policy draft](docs/PRIVACY.md).
 
 Your local library and preferences are stored on your device. Online search, playback and lyrics send the requests required by those features to their providers. Optional scrobbling, AI and community features send data to the provider or server you configure. Optional update checks request release metadata from GitHub. Review the external service notes before enabling an integration. [Service review](docs/SERVICE_COMPLIANCE.md)
 
@@ -436,7 +438,7 @@ On Linux/macOS use `sh ./gradlew :app:assembleFossDebug`. Output after a success
 
 ## Project status and limitations
 
-- Development baseline v45.0 (versionCode 111). The public v1.1 candidate (versionCode 112) is not yet a published build.
+- Development baseline v45.0 (versionCode 111), published v1.1 (112), and v1.2 release candidate (113).
 - The FOSS and Full debug candidates compile under JDK 17. Signed in-place update verification is pending.
 - In-app Next can refill the queue when Endless artist mix is enabled and eligible tracks are available.
 - Online integrations are unofficial and depend on provider availability, authorization and changes. No guarantees of ad-free access, a specific bitrate, complete catalogue availability or downloads of restricted media. Use only content you are authorized to access.

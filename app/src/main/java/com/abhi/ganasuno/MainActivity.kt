@@ -51,6 +51,16 @@ import androidx.media3.session.SessionToken
 import com.google.android.material.chip.Chip
 import com.google.common.util.concurrent.ListenableFuture
 import com.abhi.ganasuno.data.QueueStore
+import androidx.lifecycle.lifecycleScope
+import com.abhi.ganasuno.data.ProfileAccounts
+import com.abhi.ganasuno.data.CloudLibrarySync
+import com.abhi.ganasuno.data.MusicRanking
+import com.abhi.ganasuno.data.MusicRecommendations
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.launch
 import com.abhi.ganasuno.data.Shuffler
 import com.abhi.ganasuno.data.Song
 import com.abhi.ganasuno.data.YtApi
@@ -58,8 +68,14 @@ import com.abhi.ganasuno.databinding.ActivityMainBinding
 import com.abhi.ganasuno.player.PlaybackService
 import com.abhi.ganasuno.ui.MiniPlaybackUi
 import com.abhi.ganasuno.ui.ImageLoader
+import com.abhi.ganasuno.ui.PlaylistGreeting
 import com.abhi.ganasuno.ui.SettingsDialog
+import com.abhi.ganasuno.ui.AddSongsView
+import com.abhi.ganasuno.ui.GlassFeatureStyle
+import com.abhi.ganasuno.ui.PlaylistSelectionSheet
 import com.abhi.ganasuno.ui.SongAdapter
+import com.google.firebase.FirebaseApp
+import com.google.firebase.auth.FirebaseAuth
 import java.util.concurrent.Executors
 
 class MainActivity : AppCompatActivity() {
@@ -72,16 +88,56 @@ class MainActivity : AppCompatActivity() {
     private var userSeeking = false
     private var requestSerial = 0
     private var currentPlaylist: String? = null
+    private var playlistSheet: PlaylistSelectionSheet? = null
+    private var addSongsView: AddSongsView? = null
+    private var playlistContentVisibility = emptyList<Pair<View, Int>>()
     private var displayedSource: String? = null
-    private var homeGreetingActive = false
     private lateinit var playlistGreeting: com.abhi.ganasuno.ui.AnimatedPlaylistGreeting
-    private fun playbackSource(item: MediaItem?): String? = item?.mediaMetadata?.extras?.getString(com.abhi.ganasuno.ui.PlaylistGreeting.SOURCE_KEY)
-    private fun refreshPlaylistGreeting() {
-        // Page identity alone is insufficient: a local song list can still have page == Home.
-        if (!homeGreetingActive || page != "Home") return
-        playlistGreeting.bind(com.abhi.ganasuno.ui.PlaylistGreeting.source(playbackSource(controller?.currentMediaItem)))
+    private var homeAuth: FirebaseAuth? = null
+    private var profileAccounts: ProfileAccounts? = null
+    private var restoredProfileSyncStarted = false
+    private var refreshHomeLibrary: (() -> Unit)? = null
+    private var refreshPlayerFavourite: (() -> Unit)? = null
+    private var personalizedHome: LinearLayout? = null
+    private var personalizedDiscovery: LinearLayout? = null
+    private var recommendationJob: Job? = null
+    private var resumeHomeRecommendations = false
+    private var displayedLibraryUid: String? = null
+    private var cloudSyncDialog: com.abhi.ganasuno.ui.CloudSyncUi? = null
+    private var profileDialog: com.abhi.ganasuno.ui.ProfileUi? = null
+    private val artistOnboarding by lazy {
+        com.abhi.ganasuno.ui.ArtistOnboarding(
+            this, { profileAccounts },
+            changed = { if (page == "Home" && b.toolsScroll.visibility == View.VISIBLE) refreshPersonalizedHome() },
+            beforeOnboarding = { profileDialog?.dismiss() },
+            completedOnboarding = ::home,
+            report = ::toast,
+        )
     }
-    private fun stopHomeGreeting() { homeGreetingActive = false; playlistGreeting.unbind() }
+    private val homeAuthListener = FirebaseAuth.AuthStateListener {
+        CloudLibrarySync.refreshAccount()
+        refreshHomeProfile()
+        artistOnboarding.accountChanged()
+    }
+    private var homeUsername: String? = null
+
+    private fun refreshHomeProfile() {
+        if (page != "Home") return
+        val username = homeAuth?.currentUser?.takeUnless { it.isAnonymous }
+            ?.displayName?.trim()?.takeIf { it.isNotEmpty() }
+        if (homeUsername == username) return
+        homeUsername = username
+        playlistGreeting.updateUsername(username)
+
+        val initial = PlaylistGreeting.initial(username)
+        b.profileInitial.text = initial
+        b.profileInitial.visibility = if (initial == null) View.GONE else View.VISIBLE
+        b.btnProfile.setImageResource(if (initial == null) R.drawable.ic_profile else 0)
+        b.btnProfile.contentDescription = if (username == null) "Profile" else "Profile, $username"
+    }
+
+    private fun playbackSource(item: MediaItem?): String? = item?.mediaMetadata?.extras?.getString(com.abhi.ganasuno.ui.PlaylistGreeting.SOURCE_KEY)
+    private fun stopHomeGreeting() { playlistGreeting.unbind() }
     private fun clearPlaylistGreeting() { stopHomeGreeting(); displayedSource = null }
 
     private var page = "Home"
@@ -89,36 +145,80 @@ class MainActivity : AppCompatActivity() {
     private var settingsGroup: String? = null
     private var videoResults=false
     private var pendingSearch: Runnable? = null
+    private var searchRequest: java.util.concurrent.Future<*>? = null
+    private var replacingSearchText = false
+    private var savedSearchTitles = emptyList<String>()
+    private val searchWorker = Executors.newFixedThreadPool(2)
     private var dockArtwork: String? = null
     private lateinit var glassDock: com.abhi.ganasuno.ui.LiquidGlassDock
     private var darkGlass = true
     private val tabScroll = mutableMapOf<String,Int>()
     private var restoreTabScroll = false
     private var libraryGrid = false
-    private fun cancelSearch() { pendingSearch?.let { ui.removeCallbacks(it) }; pendingSearch = null }
+    private fun cancelSearch() {
+        pendingSearch?.let(ui::removeCallbacks)
+        pendingSearch = null
+        searchRequest?.cancel(true)
+        searchRequest = null
+    }
+
+    private fun replaceSearchText(query: String) {
+        if (b.search.text.toString() == query) return
+        replacingSearchText = true
+        try {
+            b.search.setText(query)
+            b.search.setSelection(query.length)
+        } finally {
+            replacingSearchText = false
+        }
+    }
+
     private fun setupSearchInput() {
-        b.btnSearchClear.setOnClickListener { cancelSearch(); openSearch() }
-        b.search.addTextChangedListener(object: android.text.TextWatcher {
-            override fun beforeTextChanged(s:CharSequence?,start:Int,count:Int,after:Int) = Unit
-            override fun afterTextChanged(s:android.text.Editable?) = Unit
-            override fun onTextChanged(s:CharSequence?,start:Int,before:Int,count:Int) {
+        b.btnSearchClear.setOnClickListener {
+            cancelSearch()
+            replaceSearchText("")
+            renderSearchBrowse()
+            b.search.requestFocus()
+        }
+        b.search.addTextChangedListener(object : android.text.TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
+            override fun afterTextChanged(s: android.text.Editable?) = Unit
+            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {
+                b.btnSearchClear.visibility = if (s.isNullOrEmpty()) View.GONE else View.VISIBLE
+                if (replacingSearchText || page != "Search" || !b.search.hasFocus()) return
                 cancelSearch()
-                b.btnSearchClear.visibility=if(s.isNullOrEmpty()) View.GONE else View.VISIBLE
-                if(page!="Search" || !b.search.hasFocus()) return
                 ++requestSerial
-                b.progress.visibility=View.GONE
-                val query=s.toString().trim()
+                b.progress.visibility = View.GONE
+                b.empty.visibility = View.GONE
+                val query = s.toString().trim()
+                if (query.isEmpty()) {
+                    renderSearchBrowse()
+                    return
+                }
                 b.suggestRow.removeAllViews()
-                val matches=(LibraryStore.searches()+catalogueTracks().map{it.title}+quick).distinct().filter{query.isNotEmpty()&&it.contains(query,true)}.take(6)
-                matches.forEach { name -> b.suggestRow.addView(Chip(this@MainActivity).apply{text=name;setOnClickListener{doSearch(name)}}) }
-                b.suggestScroll.visibility=if(matches.isEmpty())View.GONE else View.VISIBLE
-                if(query.length>=2) {
-                    val job=Runnable { if(!isDestroyed&&page=="Search"&&b.search.hasFocus()&&b.search.text.toString().trim()==query) doSearch(query) }
-                    pendingSearch=job; ui.postDelayed(job,850)
+                val matches = (LibraryStore.searches() + savedSearchTitles + quick)
+                    .distinct().filter { it.contains(query, true) }.take(6)
+                matches.forEach { name ->
+                    b.suggestRow.addView(Chip(this@MainActivity).apply {
+                        text = name
+                        setOnClickListener { doSearch(name, fillInput = true) }
+                    })
+                }
+                b.suggestScroll.visibility = if (matches.isEmpty()) View.GONE else View.VISIBLE
+                if (query.length >= 2) {
+                    val job = Runnable {
+                        pendingSearch = null
+                        if (!isDestroyed && page == "Search" && b.search.text.toString().trim() == query) {
+                            doSearch(query, fillInput = false, recordHistory = false)
+                        }
+                    }
+                    pendingSearch = job
+                    ui.postDelayed(job, 400)
                 }
             }
         })
     }
+
     private fun updateDock(url:String) {
         if(dockArtwork==url)return
         dockArtwork=url
@@ -176,7 +276,10 @@ class MainActivity : AppCompatActivity() {
         if(uri != null) io.execute { val result=runCatching { contentResolver.openOutputStream(uri)?.use { it.write(LibraryStore.backup().toByteArray(Charsets.UTF_8)) } ?: error("Cannot open document") };ui.post { toast(if(result.isSuccess) "Library backed up" else "Backup failed") } }
     }
     private val restoreLibrary = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        if(uri != null) MaterialAlertDialogBuilder(this).setTitle("Replace local library?").setMessage("This replaces favourites, playlists, history and saved lyrics. Audio files and device permissions are not included.").setNegativeButton("Cancel",null).setPositiveButton("Restore") { _,_ -> io.execute { val result=runCatching { val raw=contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() } ?: error("Cannot read backup"); LibraryStore.restore(raw) };ui.post { toast(if(result.isSuccess) "Library restored" else "Invalid backup");if(result.isSuccess)showLocalList(LibraryStore.list("favorites"),"Favourites") } } }.show()
+        val owner = LibraryStore.accountUid
+        if(uri != null) MaterialAlertDialogBuilder(this).setTitle(if (LibraryStore.accountUid == null) "Replace local library?" else "Merge library backup?")
+            .setMessage(if (LibraryStore.accountUid == null) "This replaces favourites, playlists, history and saved lyrics. Audio files and device permissions are not included."
+                else "This adds supported records and local audio references. Current cloud data and deletions take precedence.").setNegativeButton("Cancel",null).setPositiveButton("Restore") { _,_ -> io.execute { val result=runCatching { val raw=contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() } ?: error("Cannot read backup"); LibraryStore.restoreFor(owner, raw) };ui.post { if (LibraryStore.accountUid != owner) return@post; toast(if(result.isSuccess) "Library restored" else "Invalid backup");if(result.isSuccess)showLocalList(LibraryStore.list("favorites"),"Favourites") } } }.show()
     }
 
     private val exportMediaArchive=registerForActivityResult(ActivityResultContracts.CreateDocument("application/zip")){uri->
@@ -198,6 +301,8 @@ class MainActivity : AppCompatActivity() {
         object : Runnable {
             override fun run() {
                 updateProgress()
+                // Firebase auth-state callbacks don't cover edits to the signed-in user's display name.
+                refreshHomeProfile()
                 playlistGreeting.visibilityChanged()
                 refreshSettingIndicators()
                 ui.postDelayed(this, 500)
@@ -216,10 +321,6 @@ class MainActivity : AppCompatActivity() {
                 syncMini()
                 saveQueue()
             }
-
-            override fun onMediaMetadataChanged(mediaMetadata: MediaMetadata) { refreshPlaylistGreeting() }
-
-            override fun onTimelineChanged(timeline: androidx.media3.common.Timeline, reason: Int) { refreshPlaylistGreeting() }
 
             override fun onIsPlayingChanged(isPlaying: Boolean) = syncMini()
 
@@ -251,6 +352,10 @@ class MainActivity : AppCompatActivity() {
         val palette=LibraryStore.option("palette")
         when(palette){2->setTheme(R.style.Theme_Ganasuno_Green);3->setTheme(R.style.Theme_Ganasuno_Orange);4->setTheme(R.style.Theme_Ganasuno_Pink);5->setTheme(R.style.Theme_Ganasuno_Red)}
         super.onCreate(savedInstanceState)
+        displayedLibraryUid = LibraryStore.accountUid
+        profileAccounts = FirebaseApp.getApps(this)
+            .firstOrNull { it.name == FirebaseApp.DEFAULT_APP_NAME }
+            ?.let { ProfileAccounts(this, FirebaseAuth.getInstance(it)) }
         coverPlaylist=savedInstanceState?.getString("cover_playlist")
         animatedCoverId=savedInstanceState?.getString("animated_cover_id")
         pendingCard=savedInstanceState?.getString("pending_card")?.let{Uri.parse(it)}
@@ -263,26 +368,29 @@ class MainActivity : AppCompatActivity() {
         b.root.layoutDirection=when(LibraryStore.option("rtl_preview")){1->View.LAYOUT_DIRECTION_LTR;2->View.LAYOUT_DIRECTION_RTL;else->View.LAYOUT_DIRECTION_LOCALE}
 
         darkGlass=(resources.configuration.uiMode and android.content.res.Configuration.UI_MODE_NIGHT_MASK)==android.content.res.Configuration.UI_MODE_NIGHT_YES
-        glassDock=com.abhi.ganasuno.ui.LiquidGlassDock(b.glassContent,b.playerDock,b.bottomNav,b.mini,listOf(b.list,b.toolsScroll),darkGlass)
+        glassDock=com.abhi.ganasuno.ui.LiquidGlassDock(b.glassContent,b.playerDock,b.bottomNav,b.mini,listOf(b.list,b.toolsScroll,b.addSongsHost),darkGlass)
         glassDock.configure(LibraryStore.option("glass_reduced")==1)
         val controlColor=if(darkGlass)android.graphics.Color.WHITE else 0xff202020.toInt()
         val controlTint=android.content.res.ColorStateList.valueOf(controlColor)
-        listOf(b.miniPrev,b.miniPlay,b.miniNext,b.miniVideo).forEach{it.imageTintList=controlTint}
+        listOf(b.miniPrev,b.miniNext,b.miniVideo).forEach{it.imageTintList=controlTint}
         b.miniTitle.setTextColor(controlColor);b.miniArtist.setTextColor(if(darkGlass)0xffc4c4c4.toInt() else 0xff595959.toInt())
-        b.seek.progressTintList=controlTint;b.seek.thumbTintList=controlTint;b.seek.progressBackgroundTintList=android.content.res.ColorStateList.valueOf(if(darkGlass)0x55ffffff else 0x55000000)
-        b.miniBuffering.indeterminateTintList=android.content.res.ColorStateList.valueOf(0xff8e8e93.toInt())
+        val playbackTint = android.content.res.ColorStateList.valueOf(ContextCompat.getColor(this, R.color.ice_blue))
+        b.miniPlay.imageTintList = android.content.res.ColorStateList.valueOf(ContextCompat.getColor(this, R.color.midnight_blue))
+        b.seek.progressTintList=playbackTint;b.seek.thumbTintList=playbackTint;b.seek.progressBackgroundTintList=android.content.res.ColorStateList.valueOf(if(darkGlass)0x55ffffff else 0x55000000)
+        b.miniBuffering.indeterminateTintList = playbackTint
         val searchIconTint=android.content.res.ColorStateList.valueOf(if(darkGlass)0xffc4c4c4.toInt() else 0xff595959.toInt())
-        listOf(b.btnSearchGo,b.btnSearchClear,b.btnSettings).forEach{it.imageTintList=searchIconTint}
-        b.miniPrev.visibility=if(resources.configuration.screenWidthDp<380)View.GONE else View.VISIBLE
-        // Preserve 48dp touch targets. Only add the first gap if Previous is visible.
-        b.miniPlay.layoutParams=(b.miniPlay.layoutParams as LinearLayout.LayoutParams).apply { marginStart=if(b.miniPrev.visibility==View.VISIBLE)dp(6) else 0 }
-        b.miniNext.layoutParams=(b.miniNext.layoutParams as LinearLayout.LayoutParams).apply { marginStart=dp(if(resources.configuration.screenWidthDp<360)4 else 6) }
+        listOf(b.btnSearchGo,b.btnSearchClear).forEach{it.imageTintList=searchIconTint}
+        b.btnProfile.imageTintList = android.content.res.ColorStateList.valueOf(ContextCompat.getColor(this, R.color.brand_primary))
+        val transportGap = dp(if (resources.configuration.screenWidthDp < 360) 0 else 6)
+        listOf(b.miniPlay, b.miniNext).forEach { button ->
+            button.layoutParams = (button.layoutParams as LinearLayout.LayoutParams).apply { marginStart = transportGap }
+        }
         if(resources.configuration.screenWidthDp>640)b.playerDock.layoutParams=b.playerDock.layoutParams.apply{width=dp(640)}
         b.mini.setOnClickListener{nowPlaying(true)}
         ViewCompat.setOnApplyWindowInsetsListener(b.container) { v, insets ->
             val bars = insets.getInsets(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout() or WindowInsetsCompat.Type.ime())
             v.setPadding(bars.left, bars.top, bars.right, bars.bottom)
-            b.playerDock.visibility=if(insets.isVisible(WindowInsetsCompat.Type.ime()))View.GONE else View.VISIBLE
+            b.playerDock.visibility=if(insets.isVisible(WindowInsetsCompat.Type.ime()) && addSongsView == null) View.GONE else View.VISIBLE
             glassDock.clearance();glassDock.refresh()
             insets
         }
@@ -308,25 +416,28 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
-        // "Live" chip first, then the quick searches
-        val liveChip = Chip(this)
-        liveChip.text = "Live"
-        liveChip.setOnClickListener { doLive() }
-        b.chips.addView(liveChip)
-        b.chips.addView(Chip(this).apply{text="Videos";setOnClickListener{val q=b.search.text.toString().trim().ifBlank{"music videos"};runSearch(R.string.no_results,video=true){YtApi.searchVideos(q)}}})
-        quick.forEach { label ->
-            val chip = Chip(this)
-            chip.text = label
-            chip.setOnClickListener {
-                b.search.setText(label)
-                doSearch("$label songs", label)
-            }
-            b.chips.addView(chip)
-        }
-
-        b.btnSettings.setOnClickListener { openSettings() }
-        b.btnSettings.contentDescription=getString(R.string.settings)
+        b.chips.addView(Chip(this).apply {
+            text = "Songs"
+            setOnClickListener { doSearch(b.search.text.toString()) }
+        })
+        b.chips.addView(Chip(this).apply {
+            text = "Videos"
+            setOnClickListener { searchVideos() }
+        })
+        b.chips.addView(Chip(this).apply {
+            text = "Artists & albums"
+            setOnClickListener { musicCatalogue.show(query = b.search.text.toString()) }
+        })
+        b.btnProfile.setOnClickListener { profileAction() }
         setupNavigation()
+        b.btnAddSongs.apply {
+            backgroundTintList = null
+            background = GlassFeatureStyle.surface(this@MainActivity, 16)
+            foreground = GlassFeatureStyle.ripple(this@MainActivity, 16)
+            setTextColor(GlassFeatureStyle.primary(this@MainActivity))
+            isAllCaps = false
+            setOnClickListener { currentPlaylist?.let(::addSongsToPlaylist) }
+        }
         setupSearchInput()
         b.miniTitle.isSelected=android.animation.ValueAnimator.areAnimatorsEnabled()
         b.root.requestFocus()
@@ -347,14 +458,7 @@ class MainActivity : AppCompatActivity() {
             }
             target.setOnLongClickListener { choose("Mini player",listOf("Previous","Next","Close player")){when(it){0->skipTrack(false);1->skipTrack(true);2->closeMini()}};true }
         }
-        fun shortcut(label:String, action:()->Unit) { val chip=Chip(this);chip.text=label;chip.setOnClickListener{action()};b.chips.addView(chip,0) }
-        shortcut("Discover") { discoverMenu() }
-        shortcut("Quick picks") { personalized(0) }
-        shortcut("Daily discover") { dailyCards() }
-        shortcut("History") { historyMenu() }
-        shortcut("Library") { openLibrary() }
-        shortcut("Home") { home() }
-        b.search.setOnLongClickListener { searchHistory();true }
+
         b.btnPlayAll.setOnClickListener { if (songs.isNotEmpty()) startQueue(songs.filter{LibraryStore.allowed(it.id)}, 0, displayedSource) }
         b.btnShuffle.setOnClickListener {
             if (songs.isNotEmpty()) startQueue(Shuffler.smart(songs.filter{LibraryStore.allowed(it.id)}), 0, displayedSource)
@@ -387,7 +491,24 @@ class MainActivity : AppCompatActivity() {
         )
 
         if (!handleShortcut(intent) && !handleMusicLink(intent)) when(savedInstanceState?.getString("ui_page")){"Settings"->{val section=savedInstanceState?.getString("settings_group");if(section==null)openSettings()else openSettingsGroup(section)};"Library"->openLibrary();"Search"->openSearch();else->home()}
-        onBackPressedDispatcher.addCallback(this,object:androidx.activity.OnBackPressedCallback(true){override fun handleOnBackPressed(){when{page=="Library"&&b.list.visibility==View.VISIBLE->{val group=libraryGroup;if(group!=null)openLibraryGroup(group)else openLibrary()};page=="Library"&&libraryGroup!=null->openLibrary();page=="Search"&&b.list.visibility==View.VISIBLE->openSearch();page=="Settings"&&settingsGroup!=null->openSettings();page!="Home"->home();else->{isEnabled=false;onBackPressedDispatcher.onBackPressed();isEnabled=true}}}})
+        onBackPressedDispatcher.addCallback(this, object : androidx.activity.OnBackPressedCallback(true) {
+            override fun handleOnBackPressed() {
+                when {
+                    addSongsView != null -> closeAddSongs()
+                    page == "Library" && b.list.visibility == View.VISIBLE -> libraryGroup?.let(::openLibraryGroup) ?: openLibrary()
+                    page == "Library" && libraryGroup != null -> openLibrary()
+                    page == "Search" && b.list.visibility == View.VISIBLE -> openSearch()
+                    page == "Settings" && settingsGroup != null -> openSettings()
+                    page == "Settings" -> openLibrary()
+                    page != "Home" || b.list.visibility == View.VISIBLE -> home()
+                    else -> {
+                        isEnabled = false
+                        onBackPressedDispatcher.onBackPressed()
+                        isEnabled = true
+                    }
+                }
+            }
+        })
         advanced.checkUpdate(true)
         if(savedInstanceState==null)com.abhi.ganasuno.data.CrashRecord.pending(this)?.let{report->
             val fingerprint=com.abhi.ganasuno.data.Batch20.digest(report+com.abhi.ganasuno.data.CrashRecord.stamp(this))
@@ -424,8 +545,62 @@ class MainActivity : AppCompatActivity() {
 
     override fun onStart() {
         super.onStart()
+        homeAuth = profileAccounts?.auth
+        CloudLibrarySync.onAccountChanged = {
+            displayedLibraryUid = LibraryStore.accountUid
+            pendingPlaylist = null
+            cloudSyncDialog?.dismiss()
+            currentPlayerDialog?.dismiss()
+            playlistSheet?.dismiss()
+            closeAddSongs(refresh = false)
+            cancelSearch()
+            songs = emptyList()
+            adapter.submit(emptyList())
+            currentPlaylist = null
+            home()
+            controller?.let { restoreQueue(it) }
+            if (CloudLibrarySync.status().canMerge) toast("You can merge your existing library in Cloud Sync under Storage & Backups.")
+        }
+        CloudLibrarySync.onLibraryChanged = {
+            addSongsView?.refreshLibrary()
+            playlistSheet?.refresh()
+            if (page == "Home" && b.toolsScroll.visibility == View.VISIBLE) {
+                refreshHomeLibrary?.invoke()
+                refreshPersonalizedHome()
+            } else if (currentPlaylist != null && b.list.visibility == View.VISIBLE) {
+                refreshOpenPlaylist()
+            } else if (displayedSource == "Favourites" && b.list.visibility == View.VISIBLE)
+                showResults(LibraryStore.list("favorites"))
+            syncMini()
+            refreshPlayerFavourite?.invoke()
+        }
+        CloudLibrarySync.foreground(true)
+        if (displayedLibraryUid != LibraryStore.accountUid) CloudLibrarySync.onAccountChanged?.invoke()
         rooms.foreground(true)
         glassDock.start()
+        if (!restoredProfileSyncStarted) {
+            restoredProfileSyncStarted = true
+            profileAccounts?.let { accounts ->
+                accounts.user?.let { account ->
+                    lifecycleScope.launch {
+                        try {
+                            accounts.saveProfile(account)
+                        } catch (error: CancellationException) {
+                            throw error
+                        } catch (_: Exception) {
+                            android.util.Log.w("ProfileSync", "Could not confirm sync of the restored profile.")
+                        }
+                    }
+                }
+            }
+        }
+        homeAuth?.addAuthStateListener(homeAuthListener)
+        artistOnboarding.start()
+        if (resumeHomeRecommendations) {
+            resumeHomeRecommendations = false
+            if (recommendationJob?.isActive != true) refreshPersonalizedHome()
+        }
+        refreshHomeProfile()
         playlistGreeting.setForeground(true)
         val token = SessionToken(this, ComponentName(this, PlaybackService::class.java))
         val future = MediaController.Builder(this, token).buildAsync()
@@ -454,6 +629,11 @@ class MainActivity : AppCompatActivity() {
         rooms.foreground(false)
         glassDock.stop()
         playlistGreeting.setForeground(false)
+        artistOnboarding.stop()
+        resumeHomeRecommendations = recommendationJob?.isActive == true
+        recommendationJob?.cancel()
+        homeAuth?.removeAuthStateListener(homeAuthListener)
+        homeAuth = null
         cancelSearch()
         ui.removeCallbacks(ticker)
         saveQueue()
@@ -462,13 +642,27 @@ class MainActivity : AppCompatActivity() {
         controller = null
         controllerFuture = null
         b.miniBuffering.visibility = View.GONE
+        CloudLibrarySync.foreground(false)
+        CloudLibrarySync.onAccountChanged = null
+        CloudLibrarySync.onLibraryChanged = null
         super.onStop()
     }
 
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (::playlistGreeting.isInitialized) playlistGreeting.visibilityChanged()
+    }
+
     override fun onDestroy() {
+        addSongsView?.close()
+        playlistSheet?.dismiss()
         playlistGreeting.dispose()
+        artistOnboarding.dispose()
+        profileDialog?.dismiss()
+        cloudSyncDialog?.dismiss()
         rooms.stop()
         io.shutdown()
+        searchWorker.shutdownNow()
         analysisWorker.shutdownNow()
         super.onDestroy()
     }
@@ -496,13 +690,18 @@ class MainActivity : AppCompatActivity() {
         b.navHome.setOnClickListener{b.navHome.performHapticFeedback(android.view.HapticFeedbackConstants.CLOCK_TICK);home()}
         b.navSearch.setOnClickListener{b.navSearch.performHapticFeedback(android.view.HapticFeedbackConstants.CLOCK_TICK);openSearch()}
         b.navLibrary.setOnClickListener{b.navLibrary.performHapticFeedback(android.view.HapticFeedbackConstants.CLOCK_TICK);openLibrary()}
-        b.navPlayer.setOnClickListener{if(controller?.currentMediaItem==null)toast("Play a song first")else nowPlaying(true)}
-        b.navSettings.setOnClickListener{openSettings()}
         b.btnSearchGo.setOnClickListener{doSearch(b.search.text.toString());(getSystemService(INPUT_METHOD_SERVICE) as InputMethodManager).hideSoftInputFromWindow(b.search.windowToken,0)}
-        b.btnSectionMore.setOnClickListener{when(page){"Home"->discoverMenu();"Search"->suggestions();"Library"->libraryMenu();else->toolsMenu()}}
+        b.btnSectionMore.setOnClickListener { manageVisibleSongs() }
     }
     private fun selectPage(next:String){
+        closeAddSongs(refresh = false)
+        currentPlaylist = null
+        b.btnAddSongs.visibility = View.GONE
         clearPlaylistGreeting()
+        recommendationJob?.cancel()
+        refreshHomeLibrary = null
+        personalizedHome = null
+        personalizedDiscovery = null
         cancelSearch()
         b.suggestScroll.visibility=View.GONE
         restoreTabScroll=next!=page
@@ -510,33 +709,64 @@ class MainActivity : AppCompatActivity() {
         page=next
         if(next!="Library")libraryGroup=null
         if(next!="Settings")settingsGroup=null
-        b.glassContent.background=if(next=="Library"||next=="Settings") com.abhi.ganasuno.ui.GlassFeatureStyle.ambient(this) else null
+        b.glassContent.background=if(next!="Settings") com.abhi.ganasuno.ui.GlassFeatureStyle.ambient(this) else null
         if(next!="Search"){currentFocus?.let{(getSystemService(INPUT_METHOD_SERVICE) as InputMethodManager).hideSoftInputFromWindow(it.windowToken,0)};b.search.clearFocus()}
-        glassDock.tabs(listOf(b.navHome,b.navSearch,b.navLibrary),listOf("Home","Search","Library").indexOf(next))
+        glassDock.tabs(listOf(b.navHome,b.navSearch,b.navLibrary),listOf("Home","Search","Library").indexOf(if(next=="Settings") "Library" else next))
         b.searchBox.visibility=if(next=="Search")View.VISIBLE else View.GONE
-        b.chipScroll.visibility=if(next=="Home"||next=="Search")View.VISIBLE else View.GONE
-        b.btnSectionMore.visibility=if(next=="Home")View.VISIBLE else View.GONE
-        b.sectionSubtitle.visibility=if(next=="Search")View.GONE else View.VISIBLE
+        b.chipScroll.visibility=View.GONE
+        b.btnSectionMore.visibility=View.GONE
+        b.homeProfile.visibility=if(next=="Home")View.VISIBLE else View.GONE
+        refreshHomeProfile()
+        b.sectionSubtitle.visibility=if(next=="Home")View.VISIBLE else View.GONE
         b.sectionSubtitle.text=when(next){"Home"->"Your music, your way";"Search"->"Songs, artists and videos";"Library"->"Your music, organized in one place.";else->"Playback, appearance, integrations and privacy"}
     }
-    private fun showSongContent(){stopHomeGreeting();adapter.gridMode=page=="Library"&&libraryGrid;b.list.layoutManager=if(adapter.gridMode) androidx.recyclerview.widget.GridLayoutManager(this,2) else androidx.recyclerview.widget.LinearLayoutManager(this);b.toolsScroll.visibility=View.GONE;b.list.visibility=View.VISIBLE;if(page=="Library")b.btnSectionMore.visibility=View.VISIBLE;if(page=="Search"){b.chipScroll.visibility=View.VISIBLE;b.sectionSubtitle.visibility=View.VISIBLE}}
+    private fun showSongContent(){stopHomeGreeting();adapter.gridMode=page=="Library"&&libraryGrid;if((b.list.layoutManager is androidx.recyclerview.widget.GridLayoutManager)!=adapter.gridMode || b.list.layoutManager==null) b.list.layoutManager=if(adapter.gridMode) androidx.recyclerview.widget.GridLayoutManager(this,2) else androidx.recyclerview.widget.LinearLayoutManager(this);b.toolsScroll.visibility=View.GONE;b.list.visibility=View.VISIBLE;if(page=="Library")b.btnSectionMore.visibility=View.VISIBLE;b.chipScroll.visibility=if(page=="Search")View.VISIBLE else View.GONE}
     private fun showToolsContent(){clearPlaylistGreeting();settingCards.clear();++requestSerial;b.progress.visibility=View.GONE;b.empty.visibility=View.GONE;b.actions.visibility=View.GONE;b.list.visibility=View.GONE;b.toolsScroll.visibility=View.VISIBLE;b.toolsContent.removeAllViews();b.toolsScroll.scrollTo(0,0);if(restoreTabScroll){val target=page;val y=tabScroll[target]?:0;b.toolsScroll.post{if(page==target&&b.toolsScroll.visibility==View.VISIBLE)b.toolsScroll.scrollTo(0,y)}};restoreTabScroll=false}
-    private fun openSearch(){
-        selectPage("Search");showToolsContent();b.sectionTitle.text="Search";b.search.setText("");b.search.hint="Artists, Albums, Playlists, and More";b.search.clearFocus();b.root.isFocusableInTouchMode=true;b.root.requestFocus();(getSystemService(INPUT_METHOD_SERVICE) as InputMethodManager).hideSoftInputFromWindow(b.search.windowToken,0);b.chipScroll.visibility=View.GONE
-        val saved=(LibraryStore.list("favorites")+LibraryStore.list("local")+LibraryStore.history().asReversed().map{it.song}).distinctBy{it.id}
-        val browse = com.abhi.ganasuno.ui.SearchBrowseView(this,b.toolsContent)
-        browse.render(LibraryStore.frequentSearches(),saved,{query->doSearch(query,browse.categoryName(query))},{searchHistory()})
-        renderRows(listOf(ToolRow("Browse by type","Videos","Search music videos"){ask("Search videos"){q->runSearch(R.string.no_results,video=true){YtApi.searchVideos(q)}}},ToolRow("More ways to explore","Suggestions","Saved titles and local suggestions"){suggestions()},ToolRow("More ways to explore","Online catalogue","Public videos, channels and playlists"){publicCatalogue.show()},ToolRow("More ways to explore","Songs, artists and albums","MusicBrainz metadata"){musicCatalogue.show(null)},ToolRow("More ways to explore","Live stations","Search available live streams"){doLive()},ToolRow("More ways to explore","Moods and genres","Discover music by mood"){discoverMenu()}),false)
+    private fun openSearch() {
+        selectPage("Search")
+        replaceSearchText("")
+        b.search.clearFocus()
+        b.root.isFocusableInTouchMode = true
+        b.root.requestFocus()
+        (getSystemService(INPUT_METHOD_SERVICE) as InputMethodManager)
+            .hideSoftInputFromWindow(b.search.windowToken, 0)
+        renderSearchBrowse()
     }
+
+    private fun renderSearchBrowse() {
+        showToolsContent()
+        b.sectionTitle.text = "Search"
+        b.chipScroll.visibility = View.GONE
+        b.suggestScroll.visibility = View.GONE
+        val saved = catalogueTracks()
+        savedSearchTitles = saved.map { it.title }
+        val browse = com.abhi.ganasuno.ui.SearchBrowseView(this, b.toolsContent)
+        com.abhi.ganasuno.ui.PremiumUi(this, b.toolsContent).links(
+            "Browse by type",
+            listOf(
+                "Artists & albums" to { musicCatalogue.show(null) },
+                "Videos" to { searchVideos() },
+                "Live stations" to { doLive() },
+                "Online catalogue" to { publicCatalogue.show() },
+            ),
+        )
+        browse.render(LibraryStore.frequentSearches(), saved,
+            { query -> doSearch(query, browse.categoryName(query), fillInput = true) },
+            { searchHistory() })
+    }
+
     private fun openLibrary(){
         libraryGroup=null
         selectPage("Library");showToolsContent();b.sectionTitle.text="Library";b.root.isFocusableInTouchMode=true;b.root.requestFocus()
         libraryGrid=LibraryStore.option("ui_grid")==1
-        val rows=listOf(
-            ToolRow("Library","Collection","Favourites, artists, albums and podcasts"){openLibraryGroup("Collection")},
-            ToolRow("Library","Playlists","${LibraryStore.names().size} playlists · create, import and share"){openLibraryGroup("Playlists")},
-            ToolRow("Library","Listening","History, most played and statistics"){openLibraryGroup("Listening")},
-            ToolRow("Library","Storage","Offline audio, downloads and backups"){openLibraryGroup("Storage")}
+        val rows = listOf(
+            ToolRow("Library", "Favourites", "Saved songs") { showLocalList(LibraryStore.list("favorites"), "Favourites") },
+            ToolRow("Library", "Playlists", "Create, import and share playlists") { openLibraryGroup("Playlists") },
+            ToolRow("Library", "Downloads", "Offline music and audio imports") { offlineMenu() },
+            ToolRow("Library", "Listening History", "Recently played, rankings and recaps") { openLibraryGroup("Listening") },
+            ToolRow("Library", "Collection", "Artists, albums, podcasts and saved collections") { openLibraryGroup("Collection") },
+            ToolRow("Library", "Storage & Backups", "Library, settings and audio archives") { backupHub() },
+            ToolRow("Library", "Settings", "Appearance, playback, sound and integrations") { openSettings() },
         )
         renderRows(rows,false,showHeadings=false)
     }
@@ -547,13 +777,12 @@ class MainActivity : AppCompatActivity() {
         b.toolsContent.addView(back,LinearLayout.LayoutParams(-1,-2).apply{marginStart=dp(16);marginEnd=dp(16);bottomMargin=dp(8)})
         val rows=when(group){
             "Collection"->listOf(
-            ToolRow("Collection","Favourites","${LibraryStore.list("favorites").size} saved songs"){showLocalList(LibraryStore.list("favorites"),"Favourites")},
             ToolRow("Collection","Artists and Albums","Saved artists, albums and collection search"){localCatalogue()},
             ToolRow("Collection","Favourite Collections","Saved albums, playlists and podcasts"){favouriteCollections()},
             ToolRow("Collection","Followed Artists","Manage followed artists"){advanced.artists()},
             ToolRow("Collection","Podcasts","Public RSS feeds and episodes"){podcastMenu()},
             ToolRow("Collection","Search Library","Find songs and artists in your music"){ask("Search your library"){q->showLocalList(catalogueTracks().filter{it.title.contains(q,true)||it.artist.contains(q,true)},"Library results")}},
-            ToolRow("Collection","Manage library","List / grid view, sort and bulk actions"){libraryMenu()}
+            ToolRow("Collection","Library layout","Show saved music as a list or grid"){chooseLibraryLayout()}
             )
             "Playlists"->listOf(
                 ToolRow(group,"Create or manage playlists","${LibraryStore.names().size} playlists"){playlistsMenu()},
@@ -570,10 +799,6 @@ class MainActivity : AppCompatActivity() {
                 ToolRow(group,"Listening recap","Monthly playlist and yearly Wrapped"){choose("Listening recap",listOf("Monthly recap playlist","Yearly Wrapped")){n->if(n==0)monthlyRecap()else wrapped()}},
                 ToolRow(group,"Music by decade","Browse your listening by decade"){decadeMenu()},
                 ToolRow(group,"Clear listening history","Remove recorded listening history"){MaterialAlertDialogBuilder(this).setTitle("Clear listening history?").setNegativeButton("Cancel",null).setPositiveButton("Clear"){_,_->LibraryStore.clearHistory();toast("History cleared")}.show()}
-            )
-            "Storage"->listOf(
-                ToolRow(group,"Offline Audio","${LibraryStore.list("local").size} saved or imported tracks · import and downloads"){offlineMenu()},
-                ToolRow(group,"Backup and restore","Library, settings, audio archives and automatic backups"){backupHub()}
             )
             else->emptyList()
         }
@@ -600,7 +825,7 @@ class MainActivity : AppCompatActivity() {
                 if(showHeadings || (terms.isNotEmpty() && searchRows !== rows))results.addView(TextView(this).apply{text=group.uppercase(java.util.Locale.ROOT);textSize=12f;setTypeface(null,android.graphics.Typeface.BOLD);if(glassRows)setTextColor(com.abhi.ganasuno.ui.GlassFeatureStyle.secondary(this@MainActivity)) else setTextColor(primaryUiColor(this));setPadding(dp(16),dp(20),dp(16),dp(8))})
                 items.forEach rowLoop@{row->
                     if(glassRows){
-                        val card=com.abhi.ganasuno.ui.GlassFeatureCard(this,row.group,row.title,row.detail,reduced,row.action)
+                        val card=com.abhi.ganasuno.ui.GlassFeatureCard(this,row.group,row.title,row.detail,reduced,quiet=page=="Settings",action=row.action)
                         if(page=="Settings"){settingCards.add(row.title to card);card.setCurrentStatus(com.abhi.ganasuno.ui.SmartSettingIndicators.summary(row.title,controller))}
                         results.addView(card,LinearLayout.LayoutParams(-1,-2).apply{marginStart=dp(16);marginEnd=dp(16);bottomMargin=dp(10)})
                         return@rowLoop
@@ -615,7 +840,7 @@ class MainActivity : AppCompatActivity() {
         }
         if(searchable){
             val input=EditText(this).apply{
-                hint=if(page=="Library") "Find a library option" else "Find a setting, e.g. crossfade"
+                hint=if(page=="Library") "Find a library option" else "Find a setting"
                 setSingleLine(true);minimumHeight=dp(48);setPadding(dp(16),dp(12),dp(16),dp(12))
                 if(glassRows){background=com.abhi.ganasuno.ui.GlassFeatureStyle.surface(this@MainActivity,28);setTextColor(com.abhi.ganasuno.ui.GlassFeatureStyle.primary(this@MainActivity));setHintTextColor(com.abhi.ganasuno.ui.GlassFeatureStyle.secondary(this@MainActivity))}
                 imeOptions=android.view.inputmethod.EditorInfo.IME_ACTION_DONE
@@ -627,11 +852,11 @@ class MainActivity : AppCompatActivity() {
     }
     private data class SettingsSection(val title:String,val detail:String,val groups:Set<String>)
     private val settingsSections = listOf(
-        SettingsSection("Appearance","Theme, glass, artwork, player style and lyrics",setOf("Appearance","Player & appearance","Lyrics")),
+        SettingsSection("Appearance","Theme, glass, artwork and player style",setOf("Appearance","Player & appearance")),
         SettingsSection("Playback","Quality, queue controls and transitions",setOf("Playback")),
         SettingsSection("Sound & Effects","8D audio, equalizers, reverb and output",setOf("Sound")),
-        SettingsSection("Discovery","Recommendations, metadata and search history",setOf("Discovery","Listening insights")),
-        SettingsSection("Storage","Playback, artwork and waveform caches",setOf("Storage")),
+        SettingsSection("Discovery","Home feed, recommendations and metadata",setOf("Discovery","Listening insights")),
+        SettingsSection("Storage & Backups","Cloud Sync, library backups and caches",setOf("Storage")),
         SettingsSection("Account & Integrations","Accounts, shared listening, community and AI",setOf("Integrations")),
         SettingsSection("System & Privacy","Diagnostics, updates, privacy and support",setOf("System & privacy"))
     )
@@ -647,52 +872,50 @@ class MainActivity : AppCompatActivity() {
         settingsGroup=group
         selectPage("Settings");showToolsContent();b.sectionTitle.text=section.title;b.sectionSubtitle.text="Settings · ${section.title}"
         b.root.isFocusableInTouchMode=true;b.root.requestFocus()
-        val back=Button(this).apply{text="‹ Back to Settings";isAllCaps=false;minimumHeight=dp(48);background=com.abhi.ganasuno.ui.GlassFeatureStyle.surface(this@MainActivity,20);setTextColor(com.abhi.ganasuno.ui.GlassFeatureStyle.primary(this@MainActivity));setOnClickListener{openSettings()}}
-        b.toolsContent.addView(back,LinearLayout.LayoutParams(-1,-2).apply{marginStart=dp(16);marginEnd=dp(16);bottomMargin=dp(8)})
+
         val rows=settingsRows().filter{it.group in section.groups}
         renderRows(rows,true,showHeadings=false)
     }
     private fun settingsRows():List<ToolRow>{
         return listOf(
             ToolRow("Appearance","Liquid Glass effects","Choose backdrop sampling or lightweight glass"){choose("Liquid Glass",listOf("Full effects","Reduced effects")){n->LibraryStore.option("glass_reduced",n,true);glassDock.configure(n==1);toast("Glass settings saved")}},
-            ToolRow("Playback","Audio & video quality","Bitrate, audio language, video resolution, silence skipping, normalization, sleep timer"){SettingsDialog.show(this)},
-            ToolRow("Playback","Playback controls","Repeat, shuffle, speed, pitch, queue, endless mix, preloading"){playbackControls()},
+            ToolRow("Playback","Audio & video quality","Bitrate, audio language, video resolution, silence skipping and normalization"){SettingsDialog.show(this)},
+            ToolRow("Playback","Queue & sleep preferences","Endless mix, next-track preloading and sleep fade"){queuePreferences()},
             ToolRow("Playback","Crossfade & DJ transitions","Crossfade duration, album continuity, filter sweeps · experimental"){transitionMenu()},
             ToolRow("Playback","Manual fade","Fade in, fade out and duration"){fadeMenu()},
             ToolRow("Sound","Audio output","Preferred speaker, wired or Bluetooth route"){outputPicker()},
             ToolRow("Playback","Explicit content","Skip labelled tracks"){v8MenuAction(1)},
-            ToolRow("Playback","320 kbps preference","Preferred bitrate and authorized direct audio"){v8MenuAction(0)},
             ToolRow("Playback","Video playback mode","Audio only or video player"){batch14MenuAction(0)},
-            ToolRow("Sound","Equalizer","Device equalizer and presets"){com.abhi.ganasuno.ui.EqualizerDialog.show(this)},
+            ToolRow("Sound","Device equalizer","Hardware bands, presets and Android audio effects"){
+                com.abhi.ganasuno.ui.EqualizerDialog.show(this) { toolsMenuAction(9) }
+            },
             ToolRow("Sound","10-band software EQ","Preamp, custom curve and headphone profiles"){com.abhi.ganasuno.ui.TenBandDialog.show(this)},
-            ToolRow("Sound","Stereo rotation & delay","8D-style audio and delay presets"){dspMenu()},
+            ToolRow("Sound","8D Audio & Delay","Stereo rotation, direction and delay presets"){dspMenu()},
             ToolRow("Sound","Reverb and preamp","Room, Hall, Plate, Cathedral and gain"){advanced.menuAction(0)},
-            ToolRow("Sound","System equalizer","Android audio effect control panel"){toolsMenuAction(9)},
             ToolRow("Sound","Track waveform and music tags","BPM, key, scale, notes and reactions"){moreFeaturesAction(10)},
             ToolRow("Player & appearance","Player style","Classic, expressive, mesh or waveform"){advanced.menuAction(1)},
-            ToolRow("Player & appearance","Now playing","Open fullscreen player"){if(controller?.currentMediaItem==null)toast("Play a song first")else nowPlaying(true)},
-            ToolRow("Player & appearance","Artwork queue","Up next and playback order"){artworkQueue()},
             ToolRow("Player & appearance","Animated artwork","Rotation, local GIF / WebP"){v8MenuAction(3)},
             ToolRow("Player & appearance","Download animated artwork","Authorized HTTPS image for current track"){batch22MenuAction(4)},
             ToolRow("Player & appearance","Theme","System, light and dark"){toolsMenuAction(3)},
             ToolRow("Player & appearance","Theme colours","Wallpaper, colour presets and custom colour"){moreFeaturesAction(0)},
             ToolRow("Player & appearance","Language and RTL","App language and layout direction"){v8MenuAction(8)},
-            ToolRow("Lyrics","Current song lyrics","Synced lyrics, local LRC, providers, translation, voting and sharing"){controller?.currentMediaItem?.let{lyricsDialog(fromMediaItem(it))}?:toast("Play a song first")},
             ToolRow("Discovery","Curated playlists","Search-based collection discovery"){v8MenuAction(4)},
             ToolRow("Discovery","Related artists","Local history or Last.fm"){v8MenuAction(5)},
-            ToolRow("Discovery","Country & home feed","Content country, source and fetch limit"){toolsMenuAction(8)},
+            ToolRow("Discovery","Country & discovery feed","Content country, source and shared result limit"){toolsMenuAction(8)},
             ToolRow("Discovery","Current track metadata","MusicBrainz artist, album and release metadata"){moreFeaturesAction(16)},
             ToolRow("Discovery","Curator channels","Browse saved channels and playlists"){batch22MenuAction(2)},
             ToolRow("Discovery","Alternative song versions","Search playable alternatives"){batch22MenuAction(0)},
+            ToolRow("Storage","Cloud Sync","Account sync status and Sync Now"){openCloudSync()},
+            ToolRow("Storage","Backup and restore","Export or restore library data"){backupHub()},
             ToolRow("Storage","Playback cache","Enable, clear and size limit"){mediaCacheMenu()},
             ToolRow("Storage","Thumbnail & artwork cache","Storage overview and clear selected caches"){thumbnailStorage()},
             ToolRow("Storage","Downloaded animated artwork cache","Inspect or clear downloaded images"){batch22MenuAction(5)},
             ToolRow("Storage","Waveform cache","Clear cached waveform summaries"){batch15MenuAction(4)},
-            ToolRow("Listening insights","Search history","Review or clear search history"){searchHistory()},
             ToolRow("Integrations","Listen Together","Private room and host controls · server required"){rooms.open()},
             ToolRow("Integrations","Community & charts","SponsorBlock, comments, dislike estimates, regional lists"){moreFeaturesAction(18)},
-            ToolRow("Integrations","YouTube account & blog","Playlist sync, ratings, liked videos, blog alerts"){moreFeaturesAction(19)},
-            ToolRow("Integrations","Artist subscriptions","Official YouTube subscription controls"){batch22MenuAction(3)},
+            ToolRow("Integrations","Online catalogue","Manage the session API key and cached playlists"){publicCatalogue.settings()},
+            ToolRow("Integrations","MusicBrainz contact","Forget the provider contact for this session"){musicCatalogue.forgetContact()},
+            ToolRow("Integrations","Blog notifications","Developer feed and alerts"){accountTools().blog()},
             ToolRow("Integrations","AI playlist suggestions","Provider key required"){advanced.menuAction(5)},
             ToolRow("Integrations","AI listening recap","Review data before sending to AI provider"){advanced.menuAction(6)},
             ToolRow("System & privacy","Stop service on exit","Choose whether playback continues"){advanced.menuAction(8)},
@@ -717,14 +940,23 @@ class MainActivity : AppCompatActivity() {
         b.actions.visibility = if (list.isEmpty()||b.list.visibility!=View.VISIBLE) View.GONE else View.VISIBLE
     }
 
-    private fun doSearch(raw: String, source: String? = null) {
+    private fun doSearch(
+        raw: String,
+        source: String? = null,
+        fillInput: Boolean = raw != b.search.text.toString(),
+        recordHistory: Boolean = true,
+    ) {
         val query = raw.trim()
         if (query.isEmpty()) return
-        if(b.search.text.toString()!=query)b.search.setText(query)
-        cancelSearch()
-        currentPlaylist = null
-        LibraryStore.query(query)
-        runSearch(R.string.no_results, source=source ?: com.abhi.ganasuno.ui.SearchBrowseView(this,b.toolsContent).categoryName(query)) { YtApi.search(query) }
+        if (page != "Search") selectPage("Search")
+        if (fillInput) replaceSearchText(raw)
+        if (recordHistory) LibraryStore.query(query)
+        runSearch(R.string.no_results, source = source) { YtApi.search(query) }
+    }
+
+    private fun searchVideos() {
+        val query = b.search.text.toString().trim().ifBlank { "music videos" }
+        runSearch(R.string.no_results, video = true) { YtApi.searchVideos(query) }
     }
 
     private fun doLive() {
@@ -737,20 +969,23 @@ class MainActivity : AppCompatActivity() {
         source:String?=null,
         task: () -> List<Song>,
     ) {
-        selectPage("Search")
+        if (page != "Search") selectPage("Search")
+        cancelSearch()
+        b.suggestScroll.visibility = View.GONE
         showSongContent()
         displayedSource = source
-        b.sectionTitle.text = if (video) "Video results" else "Search results"
+        b.sectionTitle.text = "Search"
         val serial = ++requestSerial
         videoResults=video
         currentPlaylist = null
         showResults(emptyList())
         b.progress.visibility = View.VISIBLE
         b.empty.visibility = View.GONE
-        io.execute {
+        searchRequest = searchWorker.submit {
             val result = runCatching { task() }
             ui.post {
-                if (isDestroyed || serial != requestSerial) return@post
+                if (isDestroyed || page != "Search" || serial != requestSerial) return@post
+                searchRequest = null
                 b.progress.visibility = View.GONE
                 result
                     .onSuccess { list ->
@@ -825,14 +1060,13 @@ class MainActivity : AppCompatActivity() {
         c.setMediaItems(permitted.map { toMediaItem(it, source) }, permitted.indexOfFirst{it.id==requested.id}.coerceAtLeast(0), 0L)
         c.prepare()
         c.play()
-        refreshPlaylistGreeting()
     }
 
     /** Remember queue + position so the app resumes where you left off. */
     private fun saveQueue() {
-        val c = controller ?: return
+        val c = com.abhi.ganasuno.player.PlayerHub.player ?: controller ?: return
         val count = c.mediaItemCount
-        if (count == 0) { com.abhi.ganasuno.data.Prefs.queueJson = null; return }
+        if (count == 0) return
         val list = (0 until count).map { fromMediaItem(c.getMediaItemAt(it)) }
         QueueStore.save(list, c.currentMediaItemIndex, c.currentPosition, (0 until count).map { playbackSource(c.getMediaItemAt(it)) })
     }
@@ -920,11 +1154,14 @@ class MainActivity : AppCompatActivity() {
             .setNegativeButton("Close",null).show()
     }
 
-    private fun closeMini(){controller?.let{it.pause();it.clearMediaItems();saveQueue();syncMini()}}
+    private fun closeMini(){controller?.let{it.pause();it.clearMediaItems();com.abhi.ganasuno.data.Prefs.queueJson = null;syncMini()}}
     private fun syncMini() {
         val c = controller ?: run { b.miniBuffering.visibility = View.GONE; return }
+        addSongsView?.playback(c.currentMediaItem?.mediaId?.takeIf {
+            c.playWhenReady && c.playerError == null &&
+                (c.playbackState == Player.STATE_READY || c.playbackState == Player.STATE_BUFFERING)
+        })
         val item = c.currentMediaItem
-        refreshPlaylistGreeting()
         if (item == null) {
             b.miniBuffering.visibility = View.GONE
             b.mini.visibility = View.GONE
@@ -976,38 +1213,163 @@ class MainActivity : AppCompatActivity() {
     }
     private fun choose(title:String,labels:List<String>, action:(Int)->Unit) {
         if(labels.isEmpty()){toast("Nothing to show yet");return}
-        if(com.abhi.ganasuno.ui.SmartSettingIndicators.show(featureDialog(),this,title,labels,com.abhi.ganasuno.ui.SmartSettingIndicators.selection(this,title,controller),action))return
-        featureDialog().setTitle(title).setItems(labels.toTypedArray()){_,i->action(i)}.setNegativeButton("Close",null).show().window?.decorView?.layoutDirection=b.root.layoutDirection
+        val owner = LibraryStore.accountUid
+        val scopedAction: (Int) -> Unit = { if (owner == LibraryStore.accountUid) action(it) }
+        if(com.abhi.ganasuno.ui.SmartSettingIndicators.show(featureDialog(),this,title,labels,com.abhi.ganasuno.ui.SmartSettingIndicators.selection(this,title,controller),scopedAction))return
+        featureDialog().setTitle(title).setItems(labels.toTypedArray()){_,i->scopedAction(i)}.setNegativeButton("Close",null).show().window?.decorView?.layoutDirection=b.root.layoutDirection
     }
     private fun ask(title:String,initial:String="", action:(String)->Unit) {
+        val owner = LibraryStore.accountUid
         val field=EditText(this).apply{setText(initial);setSingleLine(false)}
-        featureDialog().setTitle(title).setView(field).setNegativeButton("Cancel",null).setPositiveButton("Save"){_,_->action(field.text.toString())}.show()
+        featureDialog().setTitle(title).setView(field).setNegativeButton("Cancel",null).setPositiveButton("Save"){_,_->if (owner == LibraryStore.accountUid) action(field.text.toString())}.show()
     }
     private fun home() {
         selectPage("Home");showToolsContent();b.chipScroll.visibility=View.GONE
-        b.sectionSubtitle.text="Listen Now · GANASUNO"
-        homeGreetingActive = true
-        refreshPlaylistGreeting()
-        val history=LibraryStore.history();val fav=LibraryStore.list("favorites");val pool=localPool()
-        val premium=com.abhi.ganasuno.ui.PremiumUi(this,b.toolsContent)
-        fun shelf(title:String,tracks:List<Song>){premium.shelf(title,tracks.filter{LibraryStore.allowed(it.id)},{showLocalList(tracks,title)},{track->startQueue(tracks.filter{LibraryStore.allowed(it.id)},tracks.filter{LibraryStore.allowed(it.id)}.indexOfFirst{it.id==track.id}.coerceAtLeast(0),title)})}
-        shelf("Recently Played",history.asReversed().map{it.song}.distinctBy{it.id})
-        shelf("Quick Picks",com.abhi.ganasuno.data.Batch11.quick(history,fav))
-        shelf("Made For You",com.abhi.ganasuno.data.Batch11.mix(history,fav,pool))
-        shelf("Your Top Songs",LibraryStore.mostPlayed().map{it.first})
-        shelf("Favourite Songs",fav)
-        premium.links("Discover New Music",listOf("Daily Mixes" to {dailyCards()},"New Releases" to {doSearch("new music releases", "New Releases")},"Mood-Based Playlists" to {discoverMenu()},"Favourite Artists" to {advanced.artists()},"Trending Albums" to {musicCatalogue.show(null)},"Online catalogue" to {publicCatalogue.home()}))
-        val cm=getSystemService(android.net.ConnectivityManager::class.java)
-        val connected=cm?.getNetworkCapabilities(cm.activeNetwork)?.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_VALIDATED)==true
-        if(!connected){premium.message("Offline · Your downloaded music is available in Library.");shelf("Downloaded Music",LibraryStore.list("local"));return}
-        if(LibraryStore.option("home_source")==1){shelf("Saved music",pool);return}
-        val serial=++requestSerial
-        val loading=premium.message("Loading recommendations…")
-        io.execute{val result=runCatching{YtApi.search("latest hindi songs",limit=LibraryStore.option("home_limit",30).coerceIn(10,100))};ui.post{
-            if(isDestroyed||serial!=requestSerial||page!="Home")return@post
-            val tracks=result.getOrNull().orEmpty();loading.text=if(tracks.isEmpty())"Online recommendations unavailable. Try again from Listen Now." else "Discover fresh music"
-            shelf("Recommended Songs",tracks)
-        }}
+        playlistGreeting.bind()
+        val premium = com.abhi.ganasuno.ui.PremiumUi(this, b.toolsContent)
+        fun host() = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            b.toolsContent.addView(this, LinearLayout.LayoutParams(-1, -2))
+        }
+        val before = host()
+        personalizedHome = host()
+        val after = host()
+        fun shelf(ui: com.abhi.ganasuno.ui.PremiumUi, title: String, tracks: List<Song>) {
+            val playable = tracks.filter { LibraryStore.allowed(it.id) }
+            ui.shelf(title, playable, { showLocalList(playable, title) }, ::playlistSongMenu) { track ->
+                startQueue(playable, playable.indexOfFirst { it.id == track.id }, title)
+            }
+        }
+        refreshHomeLibrary = {
+            before.removeAllViews()
+            after.removeAllViews()
+            val history = LibraryStore.history()
+            val favorites = LibraryStore.list("favorites")
+            val top = com.abhi.ganasuno.ui.PremiumUi(this, before)
+            val bottom = com.abhi.ganasuno.ui.PremiumUi(this, after)
+            shelf(top, "Recently Played", history.asReversed().map { it.song }.distinctBy { it.id })
+            val quickPicks = com.abhi.ganasuno.data.Batch11.quick(history, favorites)
+                .ifEmpty { localPool().take(12) }.filter { LibraryStore.allowed(it.id) }
+            top.quickPicks(quickPicks, { showLocalList(quickPicks, "Quick Picks") }, ::playlistSongMenu) { track ->
+                startQueue(quickPicks, quickPicks.indexOfFirst { it.id == track.id }, "Quick Picks")
+            }
+            shelf(bottom, "Your Top Songs", LibraryStore.mostPlayed().map { it.first })
+            shelf(bottom, "Favourite Songs", favorites)
+        }
+        refreshHomeLibrary?.invoke()
+        personalizedDiscovery = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            b.toolsContent.addView(this, LinearLayout.LayoutParams(-1, -2))
+        }
+        refreshPersonalizedHome()
+        val cm = getSystemService(android.net.ConnectivityManager::class.java)
+        if (cm?.getNetworkCapabilities(cm.activeNetwork)?.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_VALIDATED) != true) {
+            premium.message("Offline ? Your downloaded music is available in Library.")
+            shelf(premium, "Downloaded Music", LibraryStore.list("local"))
+        }
+    }
+
+    private fun refreshPersonalizedHome() {
+        val host = personalizedHome?.takeIf { it.parent === b.toolsContent } ?: return
+        val discoveryHost = personalizedDiscovery ?: return
+        recommendationJob?.cancel()
+        discoveryHost.removeAllViews()
+        val artists = artistOnboarding.artists()
+        val selectedNames = artists.map { it.name }
+        val premium = com.abhi.ganasuno.ui.PremiumUi(this, host)
+        host.removeAllViews()
+        premium.artistShelf(artists) { doSearch("$it songs", it) }
+        val songHost = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            host.addView(this, LinearLayout.LayoutParams(-1, -2))
+        }
+        val songsUi = com.abhi.ganasuno.ui.PremiumUi(this, songHost)
+        fun shelf(title: String, tracks: List<Song>) {
+            songsUi.shelf(title, tracks, { showLocalList(tracks, title) }, ::playlistSongMenu) { track ->
+                startQueue(tracks, tracks.indexOfFirst { it.id == track.id }, title)
+            }
+        }
+        recommendationJob = lifecycleScope.launch {
+            val history = withContext(Dispatchers.IO) { LibraryStore.history(30).takeLast(160) }
+            val recent = history.asReversed().map { it.song }.distinctBy { it.id }
+            val seed = recent.firstOrNull { it.artist.isNotBlank() }
+            val favorites = withContext(Dispatchers.IO) { LibraryStore.list("favorites") }
+            val pool = withContext(Dispatchers.IO) { localPool() }
+            val searches = withContext(Dispatchers.IO) { LibraryStore.frequentSearches().take(8) }
+            val skips = LibraryStore.earlySkips()
+            val language = com.abhi.ganasuno.data.Prefs.audioLang
+            val groups = history.groupBy { java.time.Instant.ofEpochMilli(it.at).atZone(java.time.ZoneId.systemDefault()).toLocalDate() }
+                .values.map { day -> day.map { it.song.artist } }
+            val related = seed?.let { com.abhi.ganasuno.data.Batch17.related(it.artist, groups).take(8) }.orEmpty()
+            suspend fun rank(pool: List<Song>) = withContext(Dispatchers.Default) {
+                MusicRanking.rank(pool.filter { LibraryStore.allowed(it.id) }, selectedNames, recent,
+                    favorites, searches, language, skips, related)
+            }
+            fun render(ranked: List<Song>, remoteIds: Set<String>) {
+                if (host.parent !== b.toolsContent || page != "Home") return
+                songHost.removeAllViews()
+                val used = mutableSetOf<String>()
+                fun pick(candidates: List<Song>, limit: Int) = candidates.asSequence()
+                    .filter { it.id !in used }.take(limit).toList().also { songs -> used.addAll(songs.map { it.id }) }
+                val madeForYou = pick(ranked.filter { song ->
+                    selectedNames.any { MusicRanking.artistMatch(song, it) }
+                }.ifEmpty { ranked }, 10)
+                shelf("Made For You", madeForYou)
+                if (seed != null) {
+                    val fromSeed = ranked.filter { song ->
+                        song.id != seed.id && (MusicRanking.artistMatch(song, seed.artist) ||
+                            related.any { MusicRanking.artistMatch(song, it) } || MusicRanking.similarContext(seed, song) > 0)
+                    }
+                    shelf("Because You Listened To", pick(fromSeed, 8))
+                }
+                shelf("Recommended For You", pick(ranked.filter { it.id in remoteIds } + ranked.filter { it.id !in remoteIds }, 12))
+                val discoveryArtists = (related + ranked.filter { it.id in remoteIds }.map { it.artist })
+                    .filter { name -> name.isNotBlank() && !name.equals(seed?.artist, ignoreCase = true) &&
+                        selectedNames.none { it.equals(name, ignoreCase = true) } }
+                    .distinctBy { it.lowercase(java.util.Locale.ROOT) }.take(3)
+                val discoveryLinks = discoveryArtists.map { artist -> artist to { doSearch("$artist songs", artist) } }
+                discoveryHost.removeAllViews()
+                com.abhi.ganasuno.ui.PremiumUi(this@MainActivity, discoveryHost).links("Discover New Music",
+                    discoveryLinks + listOf(
+                        "Daily Mixes" to { dailyCards() },
+                        "New Releases" to { doSearch("new music releases", "New Releases") },
+                        "Mood-Based Playlists" to { discoverMenu() },
+                        "Trending Albums" to { musicCatalogue.show(null) },
+                        "Online catalogue" to { publicCatalogue.home() },
+                    ))
+            }
+            val local = rank(pool)
+            render(local, emptySet())
+            val cm = getSystemService(android.net.ConnectivityManager::class.java)
+            if (cm?.getNetworkCapabilities(cm.activeNetwork)?.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_VALIDATED) != true ||
+                LibraryStore.option("home_source") == 1
+            ) return@launch
+            val artistQueries = if (selectedNames.isEmpty()) emptyList() else {
+                val offset = Math.floorMod(java.time.LocalDate.now().toEpochDay(), selectedNames.size.toLong()).toInt()
+                (selectedNames.drop(offset) + selectedNames.take(offset)).take(2).map { "$it songs" }
+            }
+            val discovery = "${MusicRanking.language(language).ifBlank { "Hindi" }} popular songs"
+            val remote = MusicRecommendations.fetch(artistQueries + discovery, LibraryStore.option("home_limit", 30).coerceIn(10, 100))
+            if (remote.isNotEmpty()) render(rank(local + remote), remote.mapTo(hashSetOf()) { it.id })
+            else if (local.isEmpty() && host.parent === b.toolsContent) songsUi.message("Online recommendations unavailable.")
+        }
+    }
+
+    private fun accountTools() = com.abhi.ganasuno.ui.AccountTools(this, io) {
+        controller?.currentMediaItem?.let { fromMediaItem(it) }
+    }
+
+    private fun profileAction() {
+        profileDialog?.dismiss()
+        profileDialog = com.abhi.ganasuno.ui.ProfileUi(
+            this,
+            accounts = profileAccounts,
+            usernameChanged = ::refreshHomeProfile,
+            editFavouriteArtists = { artistOnboarding.edit() },
+            accountVerified = { artistOnboarding.accountVerified() },
+            accountTools = { accountTools().show() },
+            subscriptions = { batch22MenuAction(3) },
+        ).also { it.show() }
     }
     private fun offlineHome(){
         showLocalList(LibraryStore.list("local"),"Offline · Listen to downloaded music")
@@ -1015,7 +1377,23 @@ class MainActivity : AppCompatActivity() {
         else toast("Offline · Listen to downloaded music")
     }
     private fun showLocalList(list:List<Song>,title:String,playlist:String?=null){
-        clearPlaylistGreeting();++requestSerial;videoResults=false;currentPlaylist=playlist;b.progress.visibility=View.GONE;if(page=="Settings"||playlist!=null||title in listOf("Favourites","Offline audio","Library results"))selectPage("Library");showSongContent();displayedSource=title;b.sectionTitle.text=title;b.sectionSubtitle.text="${list.size} tracks · tap a song to play";b.search.setText("");b.search.hint="Search songs, artists and videos";showResults(list);b.empty.text="No songs yet";b.empty.visibility=if(list.isEmpty()) View.VISIBLE else View.GONE
+        closeAddSongs(refresh = false)
+        clearPlaylistGreeting()
+        ++requestSerial
+        videoResults = false
+        b.progress.visibility = View.GONE
+        if (page == "Settings" || playlist != null || title in listOf("Favourites", "Offline audio", "Library results")) selectPage("Library")
+        currentPlaylist = playlist?.takeIf { it in LibraryStore.names() }
+        showSongContent()
+        displayedSource = title
+        b.sectionTitle.text = title
+        b.sectionSubtitle.text = "${list.size} tracks ? tap a song to play"
+        b.sectionSubtitle.visibility = if (currentPlaylist == null) b.sectionSubtitle.visibility else View.VISIBLE
+        b.btnAddSongs.visibility = if (currentPlaylist == null) View.GONE else View.VISIBLE
+        replaceSearchText("")
+        showResults(list)
+        b.empty.text = "No songs yet"
+        b.empty.visibility = if (list.isEmpty()) View.VISIBLE else View.GONE
     }
     private fun sharedPlaylists()=com.abhi.ganasuno.ui.SharedPlaylists(this,io){tracks,name->showLocalList(tracks,name,name)}
     private fun catalogueTracks()=(LibraryStore.list("favorites")+LibraryStore.list("local")+LibraryStore.names().flatMap{LibraryStore.playlist(it)}+LibraryStore.history().map{it.song}).distinctBy{it.id}
@@ -1029,46 +1407,149 @@ class MainActivity : AppCompatActivity() {
     private fun artistPage(artist:String,tracks:List<Song> = catalogueTracks().filter{com.abhi.ganasuno.data.Batch13.key(it.artist)==com.abhi.ganasuno.data.Batch13.key(artist)}){
         collectionDetails(artist,tracks,actions=listOf("Saved songs" to {showLocalList(tracks,artist)},"Saved albums" to {val albums=Batch15.albums(tracks,LibraryStore.albumTags());choose("Albums · $artist",albums.map{it.title}){i->albumActions(albums[i])}},"Search online songs" to {doSearch("$artist songs")},"Search online videos" to {runSearch(R.string.no_results,true){YtApi.searchVideos(artist)}},"Related artists" to {relatedArtists(artist)}))
     }
-    private fun libraryMenu(){
-        choose("Manage library",listOf("List / grid view","Sort visible songs","Bulk actions")){i->when(i){
-            0->choose("Library layout",listOf("List","Grid")){libraryGrid=it==1;LibraryStore.option("ui_grid",it,true);toast("Layout saved");openLibrary()}
-            1->choose("Sort songs",com.abhi.ganasuno.data.BatchCore.sortLabels){n->val scope=currentPlaylist?.let{"playlist:$it"}?:"";showSongContent();showResults(LibraryStore.ordered(songs,n,scope))}
-            2->bulkMenu()
-        }}
+    private fun chooseLibraryLayout() {
+        choose("Library layout", listOf("List", "Grid")) {
+            libraryGrid = it == 1
+            LibraryStore.option("ui_grid", it, true)
+            toast("Layout saved")
+        }
+    }
+
+    private fun manageVisibleSongs() {
+        choose("Manage songs", listOf("Sort visible songs", "Bulk actions")) { action ->
+            if (action == 0) {
+                choose("Sort songs", com.abhi.ganasuno.data.BatchCore.sortLabels) { order ->
+                    val scope = currentPlaylist?.let { "playlist:$it" }.orEmpty()
+                    showResults(LibraryStore.ordered(songs, order, scope))
+                }
+            } else bulkMenu()
+        }
     }
     private fun playlistHub(){
         choose("Playlists",listOf("Create or manage playlists","Import playlist links","Export playlist links","Shareable playlist links","Saved YouTube playlists","Share a saved online playlist link")){i->when(i){
             0->playlistsMenu();1->advanced.menuAction(3);2->advanced.menuAction(4);3->sharedPlaylists().show();4->v8MenuAction(6);5->playlistLinkMenu()
         }}
     }
+    private fun openCloudSync() {
+        cloudSyncDialog?.dismiss()
+        cloudSyncDialog = com.abhi.ganasuno.ui.CloudSyncUi(this) { profileAccounts?.user?.email }.also { it.show() }
+    }
+
     private fun backupHub(){
-        choose("Backup and restore",listOf("Export library metadata","Restore library metadata","Automatic local backups","Export library + audio","Restore audio archive","Export settings","Import settings")){i->when(i){
-            0->exportLibrary.launch("ganasuno-library.json");1->restoreLibrary.launch(arrayOf("application/json","text/plain"));2->backupMenu();3->moreFeaturesAction(3);4->moreFeaturesAction(4);5->moreFeaturesAction(1);6->moreFeaturesAction(2)
+        choose("Storage & Backups",listOf("Cloud Sync","Export library metadata","Restore library metadata","Automatic local backups","Export library + audio","Restore audio archive","Export settings","Import settings")){i->when(i){
+            0 -> openCloudSync()
+            1->exportLibrary.launch("ganasuno-library.json");2->restoreLibrary.launch(arrayOf("application/json","text/plain"));3->backupMenu();4->moreFeaturesAction(3);5->moreFeaturesAction(4);6->moreFeaturesAction(1);7->moreFeaturesAction(2)
         }}
     }
     private fun playlistsMenu(){val names=LibraryStore.names();choose("Playlists",listOf("+ New playlist")+names){i->if(i==0)ask("Playlist name"){if(LibraryStore.create(it))playlistsMenu()else toast("Invalid or duplicate name")}else playlistMenu(names[i-1])}}
-    private fun playlistMenu(name:String){choose(name,listOf("Open playlist","Rename playlist","Delete playlist","Save sorted order","Playlist details","Change cover","Remove cover","Create shareable URL",if(name in LibraryStore.savedPlaylists())"Remove from favourite playlists" else "Add to favourite playlists")){i->when(i){0->showLocalList(LibraryStore.playlist(name),name,name);1->ask("Rename playlist",name){if(LibraryStore.rename(name,it))playlistsMenu()else toast("Invalid or duplicate name")};2->MaterialAlertDialogBuilder(this).setTitle("Delete $name?").setNegativeButton("Cancel",null).setPositiveButton("Delete"){_,_->LibraryStore.delete(name);playlistsMenu()}.show();3->choose("Save playlist order",com.abhi.ganasuno.data.BatchCore.sortLabels){n->LibraryStore.sortPlaylistMode(name,n);showLocalList(LibraryStore.playlist(name),name,name)};4->playlistDetails(name);5->{coverPlaylist=name;coverPicker.launch(arrayOf("image/*"))};6->{LibraryStore.setCover(name,"");playlistDetails(name)};7->sharedPlaylists().create(name);8->runCatching{LibraryStore.toggleSavedPlaylist(name)}.onSuccess{toast(if(it)"Playlist saved" else "Playlist removed")}.onFailure{toast("Playlist not found")}}}}
-    private fun collectionDetails(title:String,tracks:List<Song>,customCover:android.graphics.Bitmap?=null,actions:List<Pair<String,()->Unit>>){
+    private fun playlistMenu(name:String){choose(name,listOf("Open playlist","Rename playlist","Delete playlist","Save sorted order","Playlist details","Change cover","Remove cover","Create shareable URL",if(name in LibraryStore.savedPlaylists())"Remove from favourite playlists" else "Add to favourite playlists","Add songs")){i->when(i){9->addSongsToPlaylist(name);0->showLocalList(LibraryStore.playlist(name),name,name);1->ask("Rename playlist",name){if(LibraryStore.rename(name,it))playlistsMenu()else toast("Invalid or duplicate name")};2->MaterialAlertDialogBuilder(this).setTitle("Delete $name?").setNegativeButton("Cancel",null).setPositiveButton("Delete"){_,_->LibraryStore.delete(name);playlistsMenu()}.show();3->choose("Save playlist order",com.abhi.ganasuno.data.BatchCore.sortLabels){n->LibraryStore.sortPlaylistMode(name,n);showLocalList(LibraryStore.playlist(name),name,name)};4->playlistDetails(name);5->{coverPlaylist=name;coverPicker.launch(arrayOf("image/*"))};6->{LibraryStore.setCover(name,"");playlistDetails(name)};7->sharedPlaylists().create(name);8->runCatching{LibraryStore.toggleSavedPlaylist(name)}.onSuccess{toast(if(it)"Playlist saved" else "Playlist removed")}.onFailure{toast("Playlist not found")}}}}
+    private fun collectionDetails(title:String,tracks:List<Song>,customCover:android.graphics.Bitmap?=null,actions:List<Pair<String,()->Unit>>,description:String=""){
         val body=LinearLayout(this).apply{orientation=LinearLayout.VERTICAL}
         val art=ImageView(this).apply{scaleType=ImageView.ScaleType.CENTER_CROP;background=android.graphics.drawable.GradientDrawable().apply{cornerRadius=dp(18).toFloat();setColor(0xff27272a.toInt())};clipToOutline=true;contentDescription="Collection artwork"}
         body.addView(art,LinearLayout.LayoutParams(dp(220),dp(220)).apply{gravity=android.view.Gravity.CENTER_HORIZONTAL;topMargin=dp(12)})
         if(customCover!=null)art.setImageBitmap(customCover)else ImageLoader.load(tracks.firstOrNull()?.thumb.orEmpty(),art,R.drawable.ic_placeholder)
         val premium=com.abhi.ganasuno.ui.PremiumUi(this,body)
+        if (description.isNotBlank()) premium.message(description)
         premium.message("${tracks.size} tracks · ${tracks.map{it.artist}.distinct().size} artists")
         val dialog=MaterialAlertDialogBuilder(this).setTitle(title).setView(ScrollView(this).apply{addView(body)}).setPositiveButton("Close",null).create()
         val playable=tracks.filter{LibraryStore.allowed(it.id)}
         premium.links("Listen",listOf("Play all" to {if(playable.isNotEmpty()){dialog.dismiss();startQueue(playable,0,title)}else toast("No playable tracks")},"Shuffle" to {if(playable.isNotEmpty()){dialog.dismiss();startQueue(Shuffler.smart(playable),0,title)}else toast("No playable tracks")})+actions.map{(label,action)->label to {dialog.dismiss();action()}})
-        premium.shelf("Tracks",playable,{dialog.dismiss();showLocalList(tracks,title)},{song->dialog.dismiss();startQueue(playable,playable.indexOfFirst{it.id==song.id}.coerceAtLeast(0),title)})
+        premium.shelf("Tracks",playable,{dialog.dismiss();showLocalList(tracks,title)},::playlistSongMenu){song->dialog.dismiss();startQueue(playable,playable.indexOfFirst{it.id==song.id}.coerceAtLeast(0),title)}
         dialog.show()
     }
     private fun playlistDetails(name:String){
         val tracks=LibraryStore.playlist(name)
-        collectionDetails(name,tracks,com.abhi.ganasuno.ui.PlaylistCover.fromStored(LibraryStore.cover(name)),listOf("Open tracks" to {showLocalList(tracks,name,name)},"Manage playlist" to {playlistMenu(name)},"Share playlist" to {sharedPlaylists().create(name)}))
+        collectionDetails(name,tracks,com.abhi.ganasuno.ui.PlaylistCover.fromStored(LibraryStore.cover(name)),listOf("Open tracks" to {showLocalList(tracks,name,name)},"Manage playlist" to {playlistMenu(name)},"Add songs" to {addSongsToPlaylist(name)},"Share playlist" to {sharedPlaylists().create(name)},
+            "Edit description" to { ask("Playlist description", LibraryStore.description(name)) {
+                LibraryStore.setDescription(name, it)
+                playlistDetails(name)
+            } }), description = LibraryStore.description(name))
     }
-    private fun addPlaylist(song:Song){val names=LibraryStore.names();choose("Add to playlist",listOf("+ New playlist")+names){i->if(i==0)ask("Playlist name"){if(LibraryStore.create(it)){LibraryStore.add(it.trim(),song);toast("Added")}else toast("Invalid or duplicate name")}else{LibraryStore.add(names[i-1],song);toast("Added")}}}
+    private fun addPlaylist(song: Song) = pickPlaylist(listOf(song))
+
+    private fun playlistSongMenu(song: Song) {
+        choose(song.title, listOf("Add to Playlist")) { addPlaylist(song) }
+    }
+
+    private fun pickPlaylist(selected: List<Song>) {
+        if (selected.isEmpty()) return
+        playlistSheet?.dismiss()
+        val sheet = PlaylistSelectionSheet(this, selected, ::refreshOpenPlaylist)
+        playlistSheet = sheet
+        sheet.show { if (playlistSheet === sheet) playlistSheet = null }
+    }
+
+    private fun addCurrentSongToPlaylist() {
+        val song = controller?.currentMediaItem?.let(::fromMediaItem) ?: return toast("Play a song first")
+        addPlaylist(song)
+    }
+
+    private fun addSongsToPlaylist(name: String) {
+        val owner = LibraryStore.accountUid
+        val target = LibraryStore.playlistSummaries(owner, emptySet())
+            .firstOrNull { it.target.name == name }?.target ?: return toast("Playlist is unavailable")
+        if (currentPlaylist != name) showLocalList(LibraryStore.playlist(name), name, name)
+        val queued = controller?.let { player ->
+            (0 until player.mediaItemCount.coerceAtMost(50)).map { fromMediaItem(player.getMediaItemAt(it)) }
+        }.orEmpty()
+        val suggestions = queued + localPool()
+        val screen = AddSongsView(this, owner, target, suggestions, lifecycleScope, ::previewPlaylistSong) {
+            closeAddSongs()
+        }
+        playlistContentVisibility = (0 until b.glassContent.childCount).map(b.glassContent::getChildAt)
+            .filter { it !== b.addSongsHost }.map { it to it.visibility }
+        playlistContentVisibility.forEach { (view, _) -> view.visibility = View.GONE }
+        addSongsView = screen
+        b.addSongsHost.addView(screen, android.widget.FrameLayout.LayoutParams(-1, -1))
+        b.addSongsHost.visibility = View.VISIBLE
+        screen.requestFocus()
+        ViewCompat.requestApplyInsets(b.container)
+        syncMini()
+    }
+
+    private fun closeAddSongs(refresh: Boolean = true) {
+        val screen = addSongsView ?: return
+        screen.close()
+        getSystemService(InputMethodManager::class.java).hideSoftInputFromWindow(screen.windowToken, 0)
+        addSongsView = null
+        b.addSongsHost.removeView(screen)
+        b.addSongsHost.visibility = View.GONE
+        playlistContentVisibility.forEach { (view, visibility) -> view.visibility = visibility }
+        playlistContentVisibility = emptyList()
+        ViewCompat.requestApplyInsets(b.container)
+        if (refresh) refreshOpenPlaylist()
+    }
+
+    private fun refreshOpenPlaylist() {
+        addSongsView?.let {
+            it.refreshLibrary()
+            return
+        }
+        val name = currentPlaylist ?: return
+        if (b.list.visibility != View.VISIBLE) return
+        val tracks = LibraryStore.playlist(name)
+        showResults(tracks)
+        b.sectionSubtitle.text = "${tracks.size} tracks ? tap a song to play"
+        b.empty.visibility = if (tracks.isEmpty()) View.VISIBLE else View.GONE
+    }
+
+    private fun previewPlaylistSong(song: Song, playlist: String, toggle: Boolean) {
+        val player = controller ?: return toast("Player not ready")
+        if (!LibraryStore.allowed(song.id)) return toast("Explicit track skipped")
+        if (player.currentMediaItem?.mediaId != song.id) {
+            startQueue(listOf(song), 0, playlist)
+        } else if (toggle && player.playWhenReady && player.playerError == null && player.playbackState != Player.STATE_ENDED) {
+            player.pause()
+        } else {
+            if (player.playbackState == Player.STATE_ENDED) player.seekTo(0L)
+            if (player.playbackState == Player.STATE_IDLE) player.prepare()
+            player.play()
+        }
+    }
+
     private fun songActions(song:Song,fromPlayer:Boolean=false){
-        val labels=mutableListOf("Play next","Add to queue","Toggle favourite","Add to playlist","Share","Lyrics","Start artist mix","Song details","Follow / unfollow artist","Private song note","Set release year","Set album name","Mark / unmark explicit","Related artists locally","Artist page")
-        val playlist=currentPlaylist
+        val labels=mutableListOf("Play next","Add to queue","Toggle favourite","Add to Playlist","Share","Lyrics","Start artist mix","Song details","Follow / unfollow artist","Private song note","Set release year","Set album name","Mark / unmark explicit","Related artists locally","Artist page")
+        val playlist=currentPlaylist.takeUnless { fromPlayer }
         if(playlist!=null)labels.addAll(listOf("Remove from playlist","Move up in playlist","Move down in playlist"))
         if(song.localUri.isNotBlank()) { labels.add("Analyze audio and waveform"); labels.add("Remove from offline library"); if(!com.abhi.ganasuno.data.OfflineFiles.owned(this,song))labels.add("Save offline copy") }
         if(song.localUri.isBlank()) { labels.add("Other versions"); labels.add("More by artist");labels.add("Play video");labels.add("Find release year online");labels.add("Online stream info");labels.add("Public video metadata");labels.add("Public alternative versions") }
@@ -1080,7 +1561,7 @@ class MainActivity : AppCompatActivity() {
             "Play next"->if(!LibraryStore.allowed(song.id))toast("Marked explicit: skipped")else controller?.let{it.addMediaItem(if(it.mediaItemCount==0)0 else it.currentMediaItemIndex+1,toMediaItem(song, playbackSource(it.currentMediaItem)));if(it.playbackState==Player.STATE_IDLE)it.prepare();saveQueue()}?:toast("Player not ready")
             "Add to queue"->if(!LibraryStore.allowed(song.id))toast("Marked explicit: skipped")else controller?.let{it.addMediaItem(toMediaItem(song, playbackSource(it.currentMediaItem)));if(it.playbackState==Player.STATE_IDLE)it.prepare();saveQueue()}?:toast("Player not ready")
             "Toggle favourite"->toast(if(LibraryStore.toggleFavorite(song))"Added to favourites" else "Removed from favourites")
-            "Add to playlist"->addPlaylist(song)
+            "Add to Playlist" -> if (fromPlayer) addCurrentSongToPlaylist() else addPlaylist(song)
             "Share"->share(if(song.localUri.isBlank())"${song.title} – https://music.youtube.com/watch?v=${song.id}" else "${song.title} – ${song.artist}")
             "Lyrics"->lyricsDialog(song)
             "Follow / unfollow artist"->advanced.artist(song)
@@ -1104,7 +1585,7 @@ class MainActivity : AppCompatActivity() {
         }}
     }
     private fun share(text:String){startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT,text),"Share"))}
-    private fun searchHistory(){val items=LibraryStore.searches();choose("Search history",listOf("Clear history")+items){i->if(i==0){LibraryStore.clearSearch();toast("Search history cleared");if(page=="Search"&&b.toolsScroll.visibility==View.VISIBLE)openSearch()}else{b.search.setText(items[i-1]);doSearch(items[i-1])}}}
+    private fun searchHistory(){val items=LibraryStore.searches();choose("Search history",listOf("Clear history")+items){i->if(i==0){LibraryStore.clearSearch();toast("Search history cleared");if(page=="Search"&&b.toolsScroll.visibility==View.VISIBLE)openSearch()}else{doSearch(items[i-1], fillInput = true)}}}
     private fun historyMenu(){choose("Listening",listOf("Recently played","Most listened","Analytics · 7 days","Analytics · 30 days / listening fingerprint","Analytics · 90 days","Analytics · all time","Clear listening history","This year","Monthly recap playlist","Custom date range","Most played (counts)","Yearly Wrapped","Most played tracks","Music by decade")){i->when(i){
         11->wrapped()
         12->showLocalList(LibraryStore.mostPlayed().map{it.first},"Most played")
@@ -1128,16 +1609,32 @@ class MainActivity : AppCompatActivity() {
     private fun startSeedRadio(seed:Song){if(!LibraryStore.allowed(seed.id)){toast("Explicit track skipped");return};toast("Building song radio…");val serial=++requestSerial;io.execute{val saved=localPool();val groups=LibraryStore.names().map{LibraryStore.playlist(it).map{track->track.artist}}+LibraryStore.history(30).groupBy{java.time.Instant.ofEpochMilli(it.at).atZone(java.time.ZoneId.systemDefault()).toLocalDate()}.values.map{day->day.map{it.song.artist}};val related=com.abhi.ganasuno.data.Batch17.related(seed.artist,groups);val remote=if(seed.localUri.isBlank()&&seed.artist.isNotBlank())runCatching{YtApi.search("${seed.artist} songs")}.getOrDefault(emptyList())else emptyList();val tracks=com.abhi.ganasuno.data.Batch17.radio(seed,saved+remote,related,emptySet()).filter{LibraryStore.allowed(it.id)};ui.post{if(!isDestroyed&&serial==requestSerial){if(tracks.isEmpty())toast("No similar tracks found; add more music to your library")else{showLocalList(listOf(seed)+tracks,"Radio · ${seed.title}");startQueue(listOf(seed)+tracks,0,"Radio · ${seed.title}")}}}}}
     private fun personalized(mode:Int){val history=LibraryStore.history();val fav=LibraryStore.list("favorites");val pool=localPool();val list=if(mode==0)com.abhi.ganasuno.data.Batch11.quick(history,fav).filter{LibraryStore.allowed(it.id)}else com.abhi.ganasuno.data.Batch11.mix(history,fav,pool);if(list.isEmpty()){toast("Listen to or save a few tracks first");return};showLocalList(list,if(mode==0)"Quick picks · for you" else "Your personalized mix")}
     private fun dailyCards(){val cards=com.abhi.ganasuno.data.Batch11.daily(LibraryStore.history(),LibraryStore.list("favorites").filter{LibraryStore.allowed(it.id)},localPool(),java.time.LocalDate.now());if(cards.isEmpty()){toast("Save or listen to songs to build your daily discovery");return};val panel=LinearLayout(this).apply{orientation=LinearLayout.VERTICAL;setPadding(24,12,24,12)};val d=MaterialAlertDialogBuilder(this).setTitle("Daily discover · ${java.time.LocalDate.now()}").setView(panel).setPositiveButton("Close",null).create();cards.forEach{card->val view=LinearLayout(this).apply{orientation=LinearLayout.VERTICAL;setPadding(12,12,12,12)};view.addView(TextView(this).apply{text=card.title;textSize=20f});view.addView(TextView(this).apply{text=card.subtitle+" · ${card.tracks.size} tracks"});view.addView(Button(this).apply{text="Open mix";setOnClickListener{d.dismiss();showLocalList(card.tracks.filter{LibraryStore.allowed(it.id)},card.title)}});panel.addView(view)};d.show()}
-    private fun discoverMenu(){val labels=listOf("Relax","Sleep","Energize","Workout","Party","Focus","Commute","Podcasts","New releases","Trending videos","Daily discover","Your mix");choose("Discover · search-based",labels){i->val top=LibraryStore.history(30).groupBy{it.song.artist}.maxByOrNull{e->e.value.sumOf{it.ms}}?.key;if(i==7){podcastMenu();return@choose};if(i==10){dailyCards();return@choose};if(i==11){personalized(1);return@choose};val query=when(i){7->"music podcasts";8->"new music releases";9->"trending music videos";10->"${listOf("indie","acoustic","jazz","classical","lofi","pop","folk")[Calendar.getInstance().get(Calendar.DAY_OF_WEEK)-1]} songs";11->"${top?.takeIf{it.isNotBlank()}?:"popular"} music mix";else->"${labels[i]} music"};b.search.setText(query);if(i==9)runSearch(R.string.no_results,video=true){YtApi.searchVideos(query)}else doSearch(query,labels[i])}}
+    private fun discoverMenu(){val labels=listOf("Relax","Sleep","Energize","Workout","Party","Focus","Commute","Podcasts","New releases","Trending videos","Daily discover","Your mix");choose("Discover · search-based",labels){i->val top=LibraryStore.history(30).groupBy{it.song.artist}.maxByOrNull{e->e.value.sumOf{it.ms}}?.key;if(i==7){podcastMenu();return@choose};if(i==10){dailyCards();return@choose};if(i==11){personalized(1);return@choose};val query=when(i){7->"music podcasts";8->"new music releases";9->"trending music videos";10->"${listOf("indie","acoustic","jazz","classical","lofi","pop","folk")[Calendar.getInstance().get(Calendar.DAY_OF_WEEK)-1]} songs";11->"${top?.takeIf{it.isNotBlank()}?:"popular"} music mix";else->"${labels[i]} music"};if(i==9)replaceSearchText(query);if(i==9)runSearch(R.string.no_results,video=true){YtApi.searchVideos(query)}else doSearch(query,labels[i])}}
     private fun offlineTask(play:Boolean=false,confirmQuality:Boolean=false,task:(com.abhi.ganasuno.data.OfflineFiles.Cancellation)->Song){
         val token=com.abhi.ganasuno.data.OfflineFiles.Cancellation()
         val dialog=MaterialAlertDialogBuilder(this).setTitle("Saving offline audio").setMessage("Copying an authorized file…").setCancelable(false).setNegativeButton("Cancel"){_,_->token.cancel()}.show()
         io.execute{val result=runCatching{task(token)};val rate=if(play)result.getOrNull()?.let{com.abhi.ganasuno.data.OfflineFiles.estimatedBitrate(this,it)} else null;ui.post{if(!isDestroyed){dialog.dismiss();result.onSuccess{toast("Saved: ${it.title}"+if(play)" · ${com.abhi.ganasuno.data.Batch20.rateLabel(rate)}" else "");if(play&&confirmQuality)MaterialAlertDialogBuilder(this).setTitle("Custom audio saved").setMessage(com.abhi.ganasuno.data.Batch20.rateLabel(rate)+". No transcoding or bitrate upgrade was performed.").setNegativeButton("Keep in library",null).setPositiveButton("Play this file"){_,_->startQueue(listOf(it),0)}.show()else if(play)startQueue(listOf(it),0)else showLocalList(LibraryStore.list("local"),"Offline audio")}.onFailure{toast(if(token.isCancelled())"Download cancelled" else it.message?:"Save failed")}}}}
     }
-    private fun offlineMenu(){val bytes=com.abhi.ganasuno.data.OfflineFiles.size(this);choose("Offline storage · ${bytes/1048576} MB owned",listOf("Show offline library","Import device audio","Save authorized direct audio (optional checksum)","Downloads and smart downloads","Remove all app-owned audio","Verify saved audio integrity")){i->when(i){0->showLocalList(LibraryStore.list("local"),"Offline audio");1->importAudio.launch(arrayOf("audio/*"));2->batch22MenuAction(6);3->moreFeaturesAction(20);4->MaterialAlertDialogBuilder(this).setTitle("Delete all app-owned audio copies?").setNegativeButton("Cancel",null).setPositiveButton("Delete"){_,_->io.execute{LibraryStore.list("local").filter{com.abhi.ganasuno.data.OfflineFiles.owned(this,it)}.forEach{com.abhi.ganasuno.data.OfflineFiles.remove(this,it)};ui.post{toast("Offline copies removed")}}}.show();5->offlineAudit()}}}
+    private fun offlineMenu(){val bytes=com.abhi.ganasuno.data.OfflineFiles.size(this);choose("Offline storage · ${bytes/1048576} MB owned",listOf("Show offline library","Import device audio","Save authorized direct audio (optional checksum)","Downloads and smart downloads","Remove all app-owned audio","Verify saved audio integrity","Save and play direct audio")){i->when(i){0->showLocalList(LibraryStore.list("local"),"Offline audio");1->importAudio.launch(arrayOf("audio/*"));2->batch22MenuAction(6);3->moreFeaturesAction(20);4->MaterialAlertDialogBuilder(this).setTitle("Delete all app-owned audio copies?").setNegativeButton("Cancel",null).setPositiveButton("Delete"){_,_->io.execute{LibraryStore.list("local").filter{com.abhi.ganasuno.data.OfflineFiles.owned(this,it)}.forEach{com.abhi.ganasuno.data.OfflineFiles.remove(this,it)};ui.post{toast("Offline copies removed")}}}.show();5->offlineAudit();6->saveDirectAudio(play = true)}}}
     private fun animatedStorage(){val count=com.abhi.ganasuno.ui.AnimatedCover.count(this);val bytes=com.abhi.ganasuno.ui.AnimatedCover.storedBytes(this);MaterialAlertDialogBuilder(this).setTitle("Imported animated covers").setMessage("$count saved covers · ${bytes/1024} KB. These are user-imported files, not a thumbnail or Spotify Canvas cache. Removing them leaves offline songs untouched.").setNegativeButton("Close",null).setPositiveButton("Remove all covers"){_,_->MaterialAlertDialogBuilder(this).setTitle("Delete imported artwork?").setMessage("This permanently removes all imported animated covers. Static album images and music remain.").setNegativeButton("Cancel",null).setPositiveButton("Delete"){_,_->io.execute{val removed=com.abhi.ganasuno.ui.AnimatedCover.clearImported(this);ui.post{if(!isDestroyed)toast("Removed $removed covers")}}}.show()}.show()}
+    private fun saveDirectAudio(play: Boolean = false) {
+        featureDialog().setTitle("Authorized direct audio")
+            .setMessage("Use an HTTPS link to an audio file you have permission to save.")
+            .setNegativeButton("Cancel", null)
+            .setPositiveButton("Continue") { _, _ ->
+                ask("Direct HTTPS audio URL") { url ->
+                    ask("Expected SHA-256 (optional)", "none") { hash ->
+                        val checksum = hash.trim().takeUnless { it.equals("none", true) || it.isBlank() }
+                        offlineTask(play, confirmQuality = play) { token ->
+                            com.abhi.ganasuno.data.OfflineFiles.fetch(this, url, token, checksum)
+                        }
+                    }
+                }
+            }.show()
+    }
+
     private fun offlineAudit(){val songs=LibraryStore.list("local").filter{com.abhi.ganasuno.data.OfflineFiles.owned(this,it)};if(songs.isEmpty()){toast("No app-owned audio");return};choose("Verify audio integrity · select file",songs.map{it.title+" · "+it.artist}){n->val song=songs[n];io.execute{val r=runCatching{com.abhi.ganasuno.data.OfflineFiles.audit(this,song)};ui.post{if(!isDestroyed&&!isFinishing)MaterialAlertDialogBuilder(this).setTitle(song.title).setMessage(r.getOrDefault("Could not read file")).setPositiveButton("Close",null).show()}}}}
-    private fun thumbnailStorage(){val mem=ImageLoader.memoryBytes();val disk=ImageLoader.diskBytes(this);val owned=com.abhi.ganasuno.data.OfflineFiles.size(this);choose("Storage · offline ${owned/1048576} MB · thumbnails ${disk/1024} KB disk / ${mem/1024} KB RAM",listOf("Clear memory thumbnails","Clear disk thumbnails","Clear both thumbnail caches","Playback media cache","Manage imported animated covers")){n->if(n==3)mediaCacheMenu()else if(n==4)animatedStorage()else{when(n){0->ImageLoader.clear();1->ImageLoader.clearDisk(this);2->ImageLoader.clearAll(this)};toast("Selected thumbnail cache cleared; offline music untouched")}}}
+    private fun thumbnailStorage(){val mem=ImageLoader.memoryBytes();val disk=ImageLoader.diskBytes(this);val owned=com.abhi.ganasuno.data.OfflineFiles.size(this);choose("Storage · offline ${owned/1048576} MB · thumbnails ${disk/1024} KB disk / ${mem/1024} KB RAM",listOf("Clear memory thumbnails","Clear disk thumbnails","Clear both thumbnail caches","Manage imported animated covers")){n->if(n==3)animatedStorage()else{when(n){0->ImageLoader.clear();1->ImageLoader.clearDisk(this);2->ImageLoader.clearAll(this)};toast("Selected thumbnail cache cleared; offline music untouched")}}}
     private fun backupMenu(){choose("Automatic local backups",listOf("Schedule (off / daily / weekly / 30 days)","Retained copies","Create metadata snapshot now","Restore metadata snapshot","Scheduled audio archives","Create audio archive now","Restore audio archive snapshot")){i->when(i){
         0->choose("Schedule",listOf("Off","Daily","Weekly","Every 30 days")){n->LibraryStore.option("backup_days",intArrayOf(0,1,7,30)[n],true);toast(if(com.abhi.ganasuno.data.AutoBackup.schedule(this))"Schedule saved; Android may defer jobs" else "Schedule failed")}
         1->choose("Keep snapshots",listOf("3","5","10","20")){n->LibraryStore.option("backup_keep",intArrayOf(3,5,10,20)[n],true)}
@@ -1148,15 +1645,40 @@ class MainActivity : AppCompatActivity() {
         6->{val files=com.abhi.ganasuno.data.AutoBackup.audioFiles(this);choose("Restore private audio snapshot",files.map{java.text.DateFormat.getDateTimeInstance().format(java.util.Date(it.name.substringBefore('.').toLong()))}){n->MaterialAlertDialogBuilder(this).setTitle("Restore library, owned audio and settings?").setMessage("Existing audio is retained; conflicts are rejected. Restart app to apply all settings.").setNegativeButton("Cancel",null).setPositiveButton("Restore"){_,_->io.execute{val r=runCatching{files[n].inputStream().use{com.abhi.ganasuno.data.MediaArchive.restore(this,it,{raw->com.abhi.ganasuno.data.TransferSettings.restore(raw,false)},{raw->com.abhi.ganasuno.data.TransferSettings.restore(raw)})}};ui.post{toast(if(r.isSuccess)"Restored; restart app to apply all settings" else r.exceptionOrNull()?.message?:"Restore failed")}}}.show()}}
     }}}
 
-    private fun bulkMenu(){val list=songs.toList();if(list.isEmpty()){toast("Open a song list first");return};val checked=BooleanArray(list.size);MaterialAlertDialogBuilder(this).setTitle("Select songs").setMultiChoiceItems(list.map{it.title}.toTypedArray(),checked){_,i,v->checked[i]=v}.setNegativeButton("Cancel",null).setPositiveButton("Actions"){_,_->val selected=list.filterIndexed{i,_->checked[i]};if(selected.isEmpty())return@setPositiveButton;choose("${selected.size} songs",listOf("Add to favourites","Add to queue","Add to playlist")){i->when(i){0->{LibraryStore.addFavorites(selected);toast("Saved")};1->controller?.let{c->c.addMediaItems(selected.map{toMediaItem(it, playbackSource(c.currentMediaItem))});if(c.playbackState==Player.STATE_IDLE)c.prepare();saveQueue()};2->{val names=LibraryStore.names();choose("Select playlist",names){n->selected.forEach{LibraryStore.add(names[n],it)};toast("Added")}}}}}.show()}
-    private fun queueMenu(){val c=controller?:return;val entries=(0 until c.mediaItemCount).map{fromMediaItem(c.getMediaItemAt(it))};choose("Queue",entries.mapIndexed{i,s->"${if(i==c.currentMediaItemIndex)"▶ " else ""}${s.title}"}){i->choose(entries[i].title,listOf("Play now","Move up","Move down","Move to play next","Remove")){a->if(i>=c.mediaItemCount){toast("Queue changed");return@choose};when(a){0->{c.seekTo(i,0);c.play()};1->if(i>0)c.moveMediaItem(i,i-1);2->if(i<c.mediaItemCount-1)c.moveMediaItem(i,i+1);3->{val current=c.currentMediaItemIndex;if(i!=current){val target=(if(i<current)current else current+1).coerceIn(0,c.mediaItemCount-1);c.moveMediaItem(i,target)}};4->c.removeMediaItem(i)};saveQueue();queueMenu()}}}
-    private fun playbackControls(advancedOnly:Boolean=false){val c=controller?:return toast("Player is connecting; try again") ;val labels=listOf("Repeat: ${listOf("Off","One","All")[c.repeatMode]}","Shuffle: ${if(c.shuffleModeEnabled)"On" else "Off"}","Speed: ${c.playbackParameters.speed}x","Pitch: ${c.playbackParameters.pitch}x","Queue","Endless artist mix · ${com.abhi.ganasuno.ui.SmartSettingIndicators.onOff(LibraryStore.option("endless")==1)}","Sleep fade duration · ${LibraryStore.option("sleep_fade",8000)/1000}s","Preload next stream · ${listOf("Off","URL only","Buffer").getOrElse(LibraryStore.option("preload")){"Custom"}}","Close mini-player and clear queue","Manual fade in / out","Crossfade and DJ transitions");val indices=labels.indices.filter{!advancedOnly||it !in listOf(0,1,4)};choose("Playback",indices.map{labels[it]}){selected->val i=indices[selected];when(i){0->{c.repeatMode=(c.repeatMode+1)%3;LibraryStore.option("repeat",c.repeatMode,true);playbackControls()};1->{c.shuffleModeEnabled=!c.shuffleModeEnabled;LibraryStore.option("shuffle",if(c.shuffleModeEnabled)1 else 0,true);playbackControls()};2,3->{val values=floatArrayOf(0.5f,0.75f,1f,1.25f,1.5f,2f);choose(if(i==2)"Speed" else "Pitch",values.map{"${it}x"}){n->c.playbackParameters=if(i==2)PlaybackParameters(values[n],c.playbackParameters.pitch)else PlaybackParameters(c.playbackParameters.speed,values[n])}};4->queueMenu();5->choose("Endless artist mix",listOf("Off","On")){v->LibraryStore.option("endless",v,true)};6->choose("Sleep fade",listOf("2 seconds","5 seconds","8 seconds","15 seconds")){v->LibraryStore.option("sleep_fade",intArrayOf(2000,5000,8000,15000)[v],true)};7->choose("Next-track preloading",listOf("Off","Resolve next stream URL only","Buffer up to 512 KiB · unmetered + media cache")){v->LibraryStore.option("preload",v,true);toast(if(v==2)"Enable playback media cache in Settings → Storage" else "Saved")};8->closeMini();9->fadeMenu();10->transitionMenu()}}}
+    private fun bulkMenu(){val list=songs.toList();if(list.isEmpty()){toast("Open a song list first");return};val checked=BooleanArray(list.size);MaterialAlertDialogBuilder(this).setTitle("Select songs").setMultiChoiceItems(list.map{it.title}.toTypedArray(),checked){_,i,v->checked[i]=v}.setNegativeButton("Cancel",null).setPositiveButton("Actions"){_,_->val selected=list.filterIndexed{i,_->checked[i]};if(selected.isEmpty())return@setPositiveButton;choose("${selected.size} songs",listOf("Add to favourites","Add to queue","Add to playlist")){i->when(i){0->{LibraryStore.addFavorites(selected);toast("Saved")};1->controller?.let{c->c.addMediaItems(selected.map{toMediaItem(it, playbackSource(c.currentMediaItem))});if(c.playbackState==Player.STATE_IDLE)c.prepare();saveQueue()};2->pickPlaylist(selected)}}}.show()}
+    private fun queueMenu(){val c=controller?:return;val entries=(0 until c.mediaItemCount).map{fromMediaItem(c.getMediaItemAt(it))};choose("Queue",entries.mapIndexed{i,s->"${if(i==c.currentMediaItemIndex)"▶ " else ""}${s.title}"}){i->choose(entries[i].title,listOf("Play now","Move up","Move down","Move to play next","Remove","Add to Playlist")){a->if(a==5){addPlaylist(entries[i]);return@choose};if(i>=c.mediaItemCount){toast("Queue changed");return@choose};when(a){0->{c.seekTo(i,0);c.play()};1->if(i>0)c.moveMediaItem(i,i-1);2->if(i<c.mediaItemCount-1)c.moveMediaItem(i,i+1);3->{val current=c.currentMediaItemIndex;if(i!=current){val target=(if(i<current)current else current+1).coerceIn(0,c.mediaItemCount-1);c.moveMediaItem(i,target)}};4->c.removeMediaItem(i)};saveQueue();queueMenu()}}}
+    private fun queuePreferences() {
+        choose("Queue & sleep preferences", listOf("Endless artist mix", "Sleep fade duration", "Next-track preloading")) { selected ->
+            when (selected) {
+                0 -> choose("Endless artist mix", listOf("Off", "On")) { LibraryStore.option("endless", it, true) }
+                1 -> choose("Sleep fade", listOf("2 seconds", "5 seconds", "8 seconds", "15 seconds")) {
+                    LibraryStore.option("sleep_fade", intArrayOf(2000, 5000, 8000, 15000)[it], true)
+                }
+                2 -> choose("Next-track preloading", listOf("Off", "Resolve next stream URL only", "Buffer up to 512 KiB · unmetered + media cache")) {
+                    LibraryStore.option("preload", it, true)
+                    if (it == 2) toast("Buffering uses Playback cache in Settings")
+                }
+            }
+        }
+    }
+
+    private fun playbackSpeedAndPitch() {
+        val player = controller ?: return toast("Player is connecting")
+        val current = player.playbackParameters
+        choose("Speed and pitch", listOf("Speed · ${current.speed}×", "Pitch · ${current.pitch}×")) { selected ->
+            val values = listOf(0.5f, 0.75f, 1f, 1.25f, 1.5f, 2f)
+            choose(if (selected == 0) "Speed" else "Pitch", values.map { "${it}×" }) { index ->
+                val latest = player.playbackParameters
+                player.playbackParameters = if (selected == 0) PlaybackParameters(values[index], latest.pitch)
+                    else PlaybackParameters(latest.speed, values[index])
+            }
+        }
+    }
+
     private fun fadeMenu(){choose("Manual fade · ${LibraryStore.option("manual_fade",1000)} ms",listOf("Fade in and play","Fade out and pause","Set fade duration (ms)","Cancel fade")){i->when(i){0,1->com.abhi.ganasuno.player.ManualFade.start(i==0,LibraryStore.option("manual_fade",1000).coerceIn(100,30000));2->ask("Duration in ms (100–30000)",LibraryStore.option("manual_fade",1000).toString()){v->val n=v.toIntOrNull();if(n!=null&&n in 100..30000){LibraryStore.option("manual_fade",n,true);fadeMenu()}else toast("Invalid duration")};3->com.abhi.ganasuno.player.ManualFade.cancel()}}}
     private fun transitionMenu(){choose("Audio transitions · experimental",listOf("Crossfade · ${LibraryStore.option("crossfade_seconds")} seconds","Keep same album continuous · ${if(LibraryStore.option("keep_album_continuous",1)==1)"On" else "Off"}","DJ filter sweeps · ${if(LibraryStore.option("dj_transition")==1)"On" else "Off"}")){n->when(n){0->ask("Crossfade seconds (0–15; 0 = off)",LibraryStore.option("crossfade_seconds").toString()){v->val secs=v.toIntOrNull();if(secs==null||secs !in 0..15)toast("Enter 0–15")else{com.abhi.ganasuno.player.PlayerHub.cancelTransition?.invoke();LibraryStore.option("crossfade_seconds",secs,true);toast("Saved · seekable audio only")}};1->{LibraryStore.option("keep_album_continuous",1-LibraryStore.option("keep_album_continuous",1),true);com.abhi.ganasuno.player.PlayerHub.cancelTransition?.invoke();transitionMenu()};2->{LibraryStore.option("dj_transition",1-LibraryStore.option("dj_transition"),true);transitionMenu()}}}}
-    private fun toolsMenu(){choose("GANASUNO",listOf("Audio and video settings","Playback controls","Equalizer","Theme","Library and backup","Search history","Listening analytics","About and privacy","Discovery settings","Device audio effects","Search suggestions","Storage and backups","Diagnostics","Advanced tools","More features (v5–28)","Listen Together (self-hosted)","New features (v8)")){i->toolsMenuAction(i)}}
-    private fun toolsMenuAction(i:Int){when(i){0->SettingsDialog.show(this);1->playbackControls();2->com.abhi.ganasuno.ui.EqualizerDialog.show(this);3->choose("Theme",listOf("System","Light","Dark")){n->val mode=intArrayOf(-1,1,2)[n];LibraryStore.option("theme",mode,true);AppCompatDelegate.setDefaultNightMode(mode)};4->libraryMenu();5->searchHistory();6->historyMenu();8->choose("Discovery settings",listOf("Country","Home result limit","Home source")){n->if(n==0)choose("Content country",listOf("India","USA","UK","Japan","South Korea","Germany")){v->LibraryStore.option("country",v,true);home()}else if(n==2)choose("Home source",listOf("Existing music search","Official public catalogue · bounded results")){v->LibraryStore.option("home_source",v,true);home()}else choose("Home result limit",listOf("10","20","30","50","100")){v->LibraryStore.option("home_limit",intArrayOf(10,20,30,50,100)[v],true);home()}};9->{val session=com.abhi.ganasuno.player.PlayerHub.player?.audioSessionId;if(session==null||session<=0)toast("Start a song first")else runCatching{startActivity(Intent(android.media.audiofx.AudioEffect.ACTION_DISPLAY_AUDIO_EFFECT_CONTROL_PANEL).putExtra(android.media.audiofx.AudioEffect.EXTRA_AUDIO_SESSION,session).putExtra(android.media.audiofx.AudioEffect.EXTRA_PACKAGE_NAME,packageName).putExtra(android.media.audiofx.AudioEffect.EXTRA_CONTENT_TYPE,android.media.audiofx.AudioEffect.CONTENT_TYPE_MUSIC))}.onFailure{toast("System equalizer unavailable")}};10->suggestions();11->choose("Storage and backups",listOf("Offline storage","Automatic backups")){v->if(v==0)offlineMenu()else backupMenu()};12->diagnostics();13->advanced.show();14->moreFeatures();15->rooms.open();16->v8Menu();7->MaterialAlertDialogBuilder(this).setTitle("GANASUNO ${BuildConfig.VERSION_NAME}").setMessage("Library and listening history stay on this device. Network search and streaming use existing third-party endpoints. Selected online lyrics providers receive track and artist names only when you fetch lyrics. Metadata backups exclude credentials and audio files; full audio archive is available separately. This build has no analytics tracker.").setPositiveButton("Close",null).show()}}
+    private fun toolsMenuAction(i:Int){when(i){3->choose("Theme",listOf("System","Light","Dark")){n->val mode=intArrayOf(-1,1,2)[n];LibraryStore.option("theme",mode,true);AppCompatDelegate.setDefaultNightMode(mode)};8->choose("Discovery settings",listOf("Country","Discovery result limit","Home source")){n->if(n==0)choose("Content country",listOf("India","USA","UK","Japan","South Korea","Germany")){v->LibraryStore.option("country",v,true);home()}else if(n==2)choose("Home source",listOf("Existing music search","Official public catalogue · bounded results")){v->LibraryStore.option("home_source",v,true);home()}else choose("Discovery result limit",listOf("10","20","30","50","100")){v->LibraryStore.option("home_limit",intArrayOf(10,20,30,50,100)[v],true);home()}};9->{val session=com.abhi.ganasuno.player.PlayerHub.player?.audioSessionId;if(session==null||session<=0)toast("Start a song first")else runCatching{startActivity(Intent(android.media.audiofx.AudioEffect.ACTION_DISPLAY_AUDIO_EFFECT_CONTROL_PANEL).putExtra(android.media.audiofx.AudioEffect.EXTRA_AUDIO_SESSION,session).putExtra(android.media.audiofx.AudioEffect.EXTRA_PACKAGE_NAME,packageName).putExtra(android.media.audiofx.AudioEffect.EXTRA_CONTENT_TYPE,android.media.audiofx.AudioEffect.CONTENT_TYPE_MUSIC))}.onFailure{toast("System equalizer unavailable")}};7->MaterialAlertDialogBuilder(this).setTitle("GANASUNO ${BuildConfig.VERSION_NAME}").setMessage("Library and listening history stay on this device. Network search and streaming use existing third-party endpoints. Selected online lyrics providers receive track and artist names only when you fetch lyrics. Metadata backups exclude credentials and audio files; full audio archive is available separately.").setPositiveButton("Close",null).show()}}
 
-    private fun suggestions(){val q=b.search.text.toString().trim();val matches=(LibraryStore.searches()+LibraryStore.list("favorites").map{it.title}+quick).distinct().filter{q.isBlank()||it.contains(q,true)}.take(30);choose("Local search suggestions",matches){i->b.search.setText(matches[i]);doSearch(matches[i])}}
     private fun outputPicker(){
         val player=com.abhi.ganasuno.player.PlayerHub.player?:return toast("Start playback first")
         val manager=getSystemService(android.media.AudioManager::class.java)
@@ -1166,46 +1688,26 @@ class MainActivity : AppCompatActivity() {
             runCatching{player.setPreferredAudioDevice(if(n==0)null else devices[n-1])}.onSuccess{toast("Output preference set; Android controls availability")}.onFailure{toast("Output unavailable")}
         }
     }
-    private fun dspMenu(includeRotation:Boolean=true){
-        fun save(key:String,value:Int){LibraryStore.option(key,value,true);com.abhi.ganasuno.player.EffectsSettings.refresh();toast("Effect saved · stereo PCM playback")}
-        val labels=listOf("8D stereo rotation · ${com.abhi.ganasuno.ui.SmartSettingIndicators.onOff(LibraryStore.option("rotate")==1)}","Rotation period · ${LibraryStore.option("rotate_period",8)}s","Rotation direction · ${if(LibraryStore.option("rotate_direction",1)==1)"Right first" else "Left first"}","Delay presets · ${if(LibraryStore.option("delay_ms")==0)"Off" else "${LibraryStore.option("delay_ms")} ms"}","Custom delay time · ${LibraryStore.option("delay_ms")} ms","Feedback · ${LibraryStore.option("delay_feedback",20)}%","Wet mix · ${LibraryStore.option("delay_mix",20)}%")
-        val indices=labels.indices.filter{includeRotation||it!=0}
-        choose("Stereo rotation / delay · 16-bit PCM",indices.map{labels[it]}){selected->val i=indices[selected];when(i){
-            0->choose("Rotation",listOf("Off","On")){save("rotate",it)}
-            1->ask("Rotation seconds (3–30)",LibraryStore.option("rotate_period",8).toString()){val v=it.toIntOrNull();if(v!=null&&v in 3..30)save("rotate_period",v)else toast("Invalid duration")}
-            2->choose("Direction",listOf("Right first","Left first")){save("rotate_direction",if(it==0)1 else -1)}
-            3->choose("Delay",listOf("Off","Slapback","Quarter-style","Dub")){n->val presets=arrayOf(intArrayOf(0,0,0),intArrayOf(95,12,15),intArrayOf(350,28,22),intArrayOf(480,53,30));val v=presets[n];LibraryStore.option("delay_feedback",v[1],true);LibraryStore.option("delay_mix",v[2],true);save("delay_ms",v[0])}
-            4,5,6->{val key=listOf("delay_ms","delay_feedback","delay_mix")[i-4];val max=intArrayOf(500,65,45)[i-4];ask("Value (0–$max)",LibraryStore.option(key,if(i==4)0 else 20).toString()){val v=it.toIntOrNull();if(v!=null&&v in 0..max)save(key,v)else toast("Invalid value")}}
-        }}
-    }
-    private fun moreFeatures(){choose("GANASUNO ${BuildConfig.VERSION_NAME}",listOf("Theme colour presets","Export settings","Import settings","Backup library + owned audio","Restore audio archive","Developer diagnostics","Support and documentation","Preferred audio output","Stereo rotation and delay","10-band software EQ","Current track waveform and music tags","Listening fingerprint","Music by decade","Batch 4–5 tools","Batch 6 tools","Batch 7 · Public catalogue","MusicBrainz · songs, artists and albums","Batch 22–23 · catalogue, artwork and sync","Batch 25 · community and charts","Batch 27 · account and blog","Batch 28 · offline automation and release alerts")){i->moreFeaturesAction(i)}}
+    private fun dspMenu() = com.abhi.ganasuno.ui.StereoEffectsDialog.show(this)
+
     private fun moreFeaturesAction(i:Int){when(i){
         0->choose("Theme colours",listOf("Default","Wallpaper (Android 12+)","Spotify-inspired green","SoundCloud-inspired orange","Apple Music-inspired pink","Titanium Grey","Custom colour")){n->if(n==6)ask("Custom colour (#RRGGBB)","#%06X".format(LibraryStore.option("custom_color",0xff7c3aed.toInt()) and 0xffffff)){value->val color=com.abhi.ganasuno.data.BatchCore.color(value);if(color==null)toast("Enter a six-digit hex colour")else{LibraryStore.option("custom_color",color,true);LibraryStore.option("palette",6,true);recreate()}}else{LibraryStore.option("palette",n,true);recreate()}}
         1->share(com.abhi.ganasuno.data.TransferSettings.export())
         2->ask("Paste exported settings JSON"){raw->runCatching{com.abhi.ganasuno.data.TransferSettings.restore(raw)}.onSuccess{val p=com.abhi.ganasuno.player.PlayerHub.player;p?.repeatMode=LibraryStore.option("repeat");p?.shuffleModeEnabled=LibraryStore.option("shuffle")==1;com.abhi.ganasuno.player.PlayerHub.applyAll();com.abhi.ganasuno.player.EffectsSettings.refresh();val mode=LibraryStore.option("theme",-1);if(AppCompatDelegate.getDefaultNightMode()!=mode)AppCompatDelegate.setDefaultNightMode(mode)else recreate();toast("Settings imported")}.onFailure{toast("Invalid settings document")}}
         3->MaterialAlertDialogBuilder(this).setTitle("Full audio backup").setMessage("Includes private library data, portable settings and app-owned audio up to 1 GB. External linked files, account credentials and permissions are excluded. Save to a private location.").setNegativeButton("Cancel",null).setPositiveButton("Choose file"){_,_->exportMediaArchive.launch("ganasuno-audio.zip")}.show()
         4->importMediaArchive.launch(arrayOf("application/zip","application/octet-stream"))
-        5->choose("Developer diagnostics",listOf("App and SDK information","View and export local errors","Clear thumbnail memory cache","Previous crash report")){n->when(n){0->MaterialAlertDialogBuilder(this).setTitle("Build information").setMessage("GANASUNO ${BuildConfig.VERSION_NAME}\nPackage: $packageName\nAndroid API: ${Build.VERSION.SDK_INT}\nAudio session: ${com.abhi.ganasuno.player.PlayerHub.player?.audioSessionId ?: 0}").setPositiveButton("Close",null).show();1->diagnostics();2->{ImageLoader.clear();toast("Thumbnail memory cache cleared")};3->com.abhi.ganasuno.data.CrashRecord.pending(this)?.let{showCrashReport(it)}?:toast("No saved crash report")}}
-        7->outputPicker()
-        8->dspMenu()
-        9->com.abhi.ganasuno.ui.TenBandDialog.show(this)
+        5->choose("Developer diagnostics",listOf("App and SDK information","Previous crash report")){n->when(n){0->MaterialAlertDialogBuilder(this).setTitle("Build information").setMessage("GANASUNO ${BuildConfig.VERSION_NAME}\nPackage: $packageName\nAndroid API: ${Build.VERSION.SDK_INT}\nAudio session: ${com.abhi.ganasuno.player.PlayerHub.player?.audioSessionId ?: 0}").setPositiveButton("Close",null).show();1->com.abhi.ganasuno.data.CrashRecord.pending(this)?.let{showCrashReport(it)}?:toast("No saved crash report")}}
         10->controller?.currentMediaItem?.let{analyzeTrack(fromMediaItem(it))}?:toast("Play a track first")
         11->analytics(30)
         12->decadeMenu()
-        13->batch14Menu()
-        14->batch15Menu()
         15->publicCatalogue.show()
         16->musicCatalogue.show(controller?.currentMediaItem?.let{fromMediaItem(it)})
-        17->batch22Menu()
-        18->com.abhi.ganasuno.ui.CommunityTools(this,io,{controller?.currentMediaItem?.let{fromMediaItem(it)}},{pos->controller?.seekTo(pos)},{mediaCacheMenu()},publicCatalogue).show()
-        19->com.abhi.ganasuno.ui.AccountTools(this,io){controller?.currentMediaItem?.let{fromMediaItem(it)}}.show()
+        18->com.abhi.ganasuno.ui.CommunityTools(this,io,{controller?.currentMediaItem?.let{fromMediaItem(it)}},{pos->controller?.seekTo(pos)},publicCatalogue).show()
         20->com.abhi.ganasuno.ui.Batch28Tools(this,io,{controller?.currentMediaItem?.let{fromMediaItem(it)}},{id->offlineTask(true,true){token->com.abhi.ganasuno.data.SmartOffline.save(this,id,token)}},{authorizedVideo()}).show()
         6->releaseNotes()
     }}
 
-    private fun v8Menu(){choose("GANASUNO · Additional tools",listOf("Prefer 320 kbps / authorized audio link","Explicit-content filter","Up next · artwork queue","Animated artwork","Curated discovery playlists","Related artists · local or Last.fm","Saved YouTube playlists","Favourite albums / playlists / podcasts","Right-to-left layout","Support links")){i->v8MenuAction(i)}}
     private fun v8MenuAction(i:Int){when(i){
-        0->choose("Audio quality and authorized files",listOf("Prefer 320 kbps when available","Save and play an authorized direct audio file · verify actual bitrate")){n->if(n==0){com.abhi.ganasuno.data.Prefs.audioQuality=com.abhi.ganasuno.data.Prefs.Q_320;toast("Preferred; actual bitrate depends on the source")}else ask("Authorized direct HTTPS audio URL"){raw->offlineTask(true,true){token->com.abhi.ganasuno.data.OfflineFiles.fetch(this,raw,token)}}}
         1->choose("Explicit filter · provider badges and manual tags",listOf("Allow all","Skip marked explicit tracks")){n->LibraryStore.option("skip_explicit",n,true);if(n==1)pruneExplicitQueue();toast("Filter saved. Provider explicit badges and manual tags are skipped; unlabelled content is not classified.")}
         2->artworkQueue()
         3->choose("Animated cover artwork",listOf("Off","Slow turntable rotation while playing","Import animated GIF / WebP for current track (Android 9+)","Remove current animated cover")){n->when(n){0,1->{LibraryStore.option("animated_art",n,true);toast("Reopen Now Playing")};2->{if(Build.VERSION.SDK_INT<28)toast("Requires Android 9+")else{val id=controller?.currentMediaItem?.mediaId;if(id==null)toast("Play a track first")else{animatedCoverId=id;animatedCoverPicker.launch(arrayOf("image/gif","image/webp"))}}};3->{controller?.currentMediaItem?.mediaId?.let{com.abhi.ganasuno.ui.AnimatedCover.remove(this,it);toast("Animated cover removed; reopen Now Playing")}}}}
@@ -1219,7 +1721,6 @@ class MainActivity : AppCompatActivity() {
 
     private fun lookupYear(song:Song){MaterialAlertDialogBuilder(this).setTitle("Look up release date?").setMessage("MusicBrainz receives this track title and artist. Choose the correct recording; no year is guessed.").setNegativeButton("Cancel",null).setPositiveButton("Search"){_,_->io.execute{val result=runCatching{RemoteMetadata.years(song)};ui.post{if(!isDestroyed)result.onSuccess{rows->choose("Choose matching recording · MusicBrainz",rows.map{"${it.title} — ${it.artist} · ${it.year}"}){n->LibraryStore.setReleaseYear(song.id,rows[n].year);toast("Release year saved")}}.onFailure{toast(it.message?:"Release lookup failed")}}}}.show()}
     private fun onlineInfo(song:Song){io.execute{val result=runCatching{com.abhi.ganasuno.data.Streams.describe(song.id)};ui.post{if(!isDestroyed)result.onSuccess{MaterialAlertDialogBuilder(this).setTitle(song.title).setMessage(it).setPositiveButton("Close",null).show()}.onFailure{toast(it.message?:"Stream info unavailable")}}}}
-    private fun batch22Menu(){choose("Batch 22 tools",listOf("Find playable versions of current song","Combined stream and public video details","Curator channel playlists","YouTube channel follow / subscription sync","Import animated art from authorized HTTPS URL","Animated artwork download cache","Save direct audio with checksum and length validation")){n->batch22MenuAction(n)}}
     private fun batch22MenuAction(n:Int){when(n){
         0->{val seed=controller?.currentMediaItem?.let{fromMediaItem(it)};if(seed==null||seed.artist.isBlank())toast("Play a track with known artist first")else{toast("Searching alternate recordings…");io.execute{val r=runCatching{com.abhi.ganasuno.data.Batch22.versions(seed,YtApi.search("${seed.title} ${seed.artist} live acoustic remix" )+YtApi.search("${seed.title} ${seed.artist}"))};ui.post{if(!isDestroyed)r.onSuccess{if(it.isEmpty())toast("No same-artist candidate found")else showLocalList(it,"Possible alternate recordings · verify edition")}.onFailure{toast("Search unavailable")}}}}}
         1->{val song=controller?.currentMediaItem?.let{fromMediaItem(it)};if(song==null)toast("Play a track first")else publicCatalogue.combinedInfo(song)}
@@ -1227,15 +1728,13 @@ class MainActivity : AppCompatActivity() {
         3->com.abhi.ganasuno.ui.SubscriptionTools(this,io).show()
         4->{val song=controller?.currentMediaItem?.let{fromMediaItem(it)};if(song==null)toast("Play a track first")else ask("Authorized direct HTTPS GIF / WebP URL"){raw->MaterialAlertDialogBuilder(this).setTitle("Download animated artwork?").setMessage("Only use artwork you have permission to save. The image server receives your request. 8 MiB limit; Android 9+.").setNegativeButton("Cancel",null).setPositiveButton("Download"){_,_->io.execute{val r=runCatching{com.abhi.ganasuno.ui.AnimatedCover.fetch(this,song.id,raw)};ui.post{if(!isDestroyed)r.onSuccess{LibraryStore.option("animated_art",2,true);toast("Artwork cached; reopen Now Playing")}.onFailure{toast("Animated artwork download failed")}}}}.show()}}
         5->{val stats=com.abhi.ganasuno.ui.AnimatedCover.remoteStats(this);MaterialAlertDialogBuilder(this).setTitle("Downloaded animated artwork cache").setMessage("${stats.first} images · ${stats.second/1024} KB. Imported covers and offline audio are not affected.").setNegativeButton("Close",null).setPositiveButton("Clear downloaded artwork"){_,_->io.execute{val count=com.abhi.ganasuno.ui.AnimatedCover.clearRemote(this);ui.post{if(!isDestroyed)toast("Cleared $count cached images")}}}.show()}
-        6->MaterialAlertDialogBuilder(this).setTitle("Authorized direct audio only").setMessage("File length is validated, SHA-256 is calculated, and the audio is checked before saving. No streaming-service downloads.").setNegativeButton("Cancel",null).setPositiveButton("Continue"){_,_->ask("Direct HTTPS audio URL"){url->ask("Expected SHA-256 (optional)","none"){hash->offlineTask{token->com.abhi.ganasuno.data.OfflineFiles.fetch(this,url,token,hash.trim().takeUnless{it.equals("none",true)||it.isBlank()})}}}}.show()
+        6->saveDirectAudio()
     }}
 
-    private fun batch15Menu(){choose("Batch 6 tools",listOf("Browse saved artists and albums","Create or import playlist URL","Current playback format","Release notes and help","Clear online waveform summaries")){n->batch15MenuAction(n)}}
     private fun batch15MenuAction(n:Int){when(n){0->localCatalogue();1->sharedPlaylists().show();2->currentFormat();3->releaseNotes();4->{com.abhi.ganasuno.data.LocalTrackAnalyzer.clearSummaries();toast("Waveform summaries cleared")}}}
 
     private fun currentFormat(){val p=com.abhi.ganasuno.player.PlayerHub.player?:return toast("Start audio playback first");val f=p.audioFormat;val text=if(f==null)"No decoded audio format available" else "Codec: ${f.codecs?:"Unknown"}\nMIME: ${f.sampleMimeType?:"Unknown"}\nBitrate: ${(f.averageBitrate.takeIf{it>0}?:f.peakBitrate).takeIf{it>0}?.let{"${it/1000} kbps"}?:"Unknown"}\nSample rate: ${f.sampleRate.takeIf{it>0}?:"Unknown"}\nChannels: ${f.channelCount.takeIf{it>0}?:"Unknown"}";MaterialAlertDialogBuilder(this).setTitle("Current playback format").setMessage(text).setPositiveButton("Close",null).show()}
     private fun releaseNotes(){val notes=runCatching{assets.open("release_notes.txt").bufferedReader().use{it.readText()}}.getOrDefault("Release notes unavailable");MaterialAlertDialogBuilder(this).setTitle("GANASUNO ${BuildConfig.VERSION_NAME} · Release notes").setMessage(notes).setPositiveButton("Close",null).setNeutralButton("Support links"){_,_->supportLinks()}.show()}
-    private fun batch14Menu(){choose("Batch 4–5 tools",listOf("Video results playback mode","Playback media cache","Lookup current track release year","Podcast RSS library","Share linked playlist URL","Automatic backup options","Project blog and support")){n->batch14MenuAction(n)}}
     private fun batch14MenuAction(n:Int){when(n){0->choose("Video results",listOf("Audio only","Open video player")){v->LibraryStore.option("video_mode",v,true)};1->mediaCacheMenu();2->controller?.currentMediaItem?.let{lookupYear(fromMediaItem(it))}?:toast("Play a track first");3->podcastMenu();4->playlistLinkMenu();5->backupMenu();6->supportLinks()}}
 
     private fun mediaCacheMenu(){val bytes=PlaybackCache.size(this);val applied=PlaybackCache.appliedLimit();val requested=PlaybackCache.requestedLimit();choose("Media cache · ${bytes/1024} KB · limit $requested MiB"+(if(applied!=null&&applied!=requested)" (active $applied MiB)" else ""),listOf("Enable transient cache"+if(LibraryStore.option("media_cache")==1)" · Current" else "","Disable cache"+if(LibraryStore.option("media_cache")!=1)" · Current" else "","Clear cached media","Change size limit")){n->when(n){0,1->{LibraryStore.option("media_cache",if(n==0)1 else 0,true);toast("Applies to newly opened streams")};2->{io.execute{val r=runCatching{PlaybackCache.clear(this)};ui.post{toast(if(r.isSuccess)"Media cache cleared; offline files untouched" else "Cache clear failed")}}};3->{val choices=com.abhi.ganasuno.data.Batch25.cacheChoices;choose("Cache size · takes effect when playback service restarts",choices.map{"$it MiB"}){i->LibraryStore.option("media_cache_mib",choices[i],true);toast("Limit saved. Stop playback and restart the app/service to apply.")}}}}}
@@ -1253,7 +1752,7 @@ class MainActivity : AppCompatActivity() {
     private fun collectionMenu(kind:String,youtubeOnly:Boolean){val refs=LibraryStore.collections().filter{it.kind==kind&&(!youtubeOnly||com.abhi.ganasuno.data.V8Core.playlistId(it.url)!=null)};choose("Saved ${kind.lowercase()}s · offline bookmarks",listOf("+ Save a link")+refs.map{it.title}){n->if(n==0)ask("$kind title"){title->ask(if(youtubeOnly)"YouTube playlist URL or ID" else "HTTPS collection URL"){raw->val url=if(youtubeOnly)com.abhi.ganasuno.data.V8Core.playlistId(raw)?.let{"https://www.youtube.com/playlist?list=$it"}else com.abhi.ganasuno.data.V8Core.httpsUrl(raw);if(url==null)toast("Invalid link")else runCatching{LibraryStore.saveCollection(kind,title.trim(),url)}.onSuccess{collectionMenu(kind,youtubeOnly)}.onFailure{toast("Enter a title up to 120 characters")}}}else{val ref=refs[n-1];choose(ref.title,listOf("Open online in browser","Share link","Remove saved reference","Browse collection in app")){a->when(a){0->openHttps(ref.url);1->share(ref.title+"\n"+ref.url);2->{LibraryStore.deleteCollection(ref);collectionMenu(kind,youtubeOnly)};3->{val id=com.abhi.ganasuno.data.V8Core.playlistId(ref.url);if(kind=="Playlist"&&id!=null)publicCatalogue.playlist(id,ref.title)else if(kind=="Podcast"){toast("Fetching public RSS…");io.execute{val result=runCatching{com.abhi.ganasuno.data.PodcastFeed.fetch(ref.url)};ui.post{if(!isDestroyed)result.onSuccess{showEpisodes(ref.title,it)}.onFailure{toast("RSS unavailable")}}}}else toast("No supported in-app catalogue for this collection; use browser")}}}}}}
     private fun openHttps(raw:String){val url=com.abhi.ganasuno.data.V8Core.httpsUrl(raw)?:return;runCatching{startActivity(Intent(Intent.ACTION_VIEW,Uri.parse(url)))}.onFailure{toast("No browser available")}}
     private fun supportLinks(){val prefs=getSharedPreferences("project_links",MODE_PRIVATE);val names=listOf("AndroidX Media3 documentation","Stream extractor upstream","LRCLIB provider","Open saved developer blog","Open saved support link","Set developer blog URL","Set support URL","Read bundled dependency notices","Read setup and troubleshooting guide","Read bundled developer blog","Read resolved dependency inventory");choose("Documentation and external support",names){n->when(n){0->openHttps("https://developer.android.com/media/media3");1->openHttps("https://github.com/maxrave-dev/BravePipeExtractor");2->openHttps("https://lrclib.net/");3,4->{val url=prefs.getString(if(n==3)"blog" else "support","").orEmpty();if(url.isBlank())toast("Set a project link first")else openHttps(url)};7,8,9,10->{val file=when(n){7->"dependency_notices.txt";8->"setup_help.txt";9->"developer_blog.txt";else->"resolved_dependencies.txt"};val body=runCatching{assets.open(file).bufferedReader().use{it.readText()}}.getOrDefault("Document unavailable");MaterialAlertDialogBuilder(this).setTitle(names[n]).setMessage(body).setPositiveButton("Close",null).show()};5,6->{val key=if(n==5)"blog" else "support";ask("HTTPS URL · blank clears",prefs.getString(key,"").orEmpty()){raw->val url=com.abhi.ganasuno.data.V8Core.httpsUrl(raw);if(raw.isBlank())prefs.edit().remove(key).apply()else if(url==null)toast("Invalid HTTPS link")else prefs.edit().putString(key,url).apply()}}}}}
-    private fun artworkQueue(){val c=controller?:return toast("Player is connecting; try again");val layout=LinearLayout(this).apply{orientation=LinearLayout.VERTICAL;setPadding(20,12,20,12)};val scroll=ScrollView(this).apply{addView(layout)};val dialog=MaterialAlertDialogBuilder(this).setTitle("Playing next").setView(scroll).setPositiveButton("Close",null).create();val current=c.currentMediaItemIndex;val timeline=c.currentTimeline;val ahead=com.abhi.ganasuno.data.Batch17.upcoming(c.mediaItemCount,current){i->timeline.getNextWindowIndex(i,if(c.repeatMode==androidx.media3.common.Player.REPEAT_MODE_ALL)androidx.media3.common.Player.REPEAT_MODE_ALL else androidx.media3.common.Player.REPEAT_MODE_OFF,c.shuffleModeEnabled)}.toSet();val order=com.abhi.ganasuno.data.Batch17.queueOrder(c.mediaItemCount,current){i->timeline.getNextWindowIndex(i,if(c.repeatMode==androidx.media3.common.Player.REPEAT_MODE_ALL)androidx.media3.common.Player.REPEAT_MODE_ALL else androidx.media3.common.Player.REPEAT_MODE_OFF,c.shuffleModeEnabled)};order.take(500).forEach{index->val song=fromMediaItem(c.getMediaItemAt(index));val row=LinearLayout(this).apply{orientation=LinearLayout.HORIZONTAL;gravity=android.view.Gravity.CENTER_VERTICAL;setPadding(0,8,0,8)};val img=ImageView(this).apply{scaleType=ImageView.ScaleType.CENTER_CROP};val size=(50*resources.displayMetrics.density).toInt();row.addView(img,LinearLayout.LayoutParams(size,size));ImageLoader.load(song.thumb,img,R.drawable.ic_placeholder);val label=TextView(this).apply{text=(if(index==current)"NOW PLAYING\n" else if(index !in ahead)"EARLIER / OUTSIDE UP NEXT\n" else "UP NEXT\n")+song.title+"\n"+song.artist;setPadding(16,0,8,0);maxLines=3};row.addView(label,LinearLayout.LayoutParams(0,-2,1f));row.setOnClickListener{if(index<c.mediaItemCount&&c.getMediaItemAt(index).mediaId==song.id){dialog.dismiss();choose(song.title,listOf("Play now","Move up in queue","Move down in queue","Remove","Move to play next (shuffle off)")){n->if(index>=c.mediaItemCount||c.getMediaItemAt(index).mediaId!=song.id){toast("Queue changed");return@choose};when(n){0->{c.seekTo(index,0);c.play()};1->if(index>0)c.moveMediaItem(index,index-1);2->if(index<c.mediaItemCount-1)c.moveMediaItem(index,index+1);3->c.removeMediaItem(index);4->{val now=c.currentMediaItemIndex;val target=com.abhi.ganasuno.data.Batch17.nextPosition(index,now,c.mediaItemCount);if(c.shuffleModeEnabled||target==null)toast("Disable shuffle and choose another track")else c.moveMediaItem(index,target)}};saveQueue();artworkQueue()}}else toast("Queue changed")};layout.addView(row)};if(order.isEmpty())layout.addView(TextView(this).apply{text="Queue is empty"});dialog.show()}
+    private fun artworkQueue(){val c=controller?:return toast("Player is connecting; try again");val layout=LinearLayout(this).apply{orientation=LinearLayout.VERTICAL;setPadding(20,12,20,12)};val scroll=ScrollView(this).apply{addView(layout)};val dialog=MaterialAlertDialogBuilder(this).setTitle("Playing next").setView(scroll).setPositiveButton("Close",null).create();val current=c.currentMediaItemIndex;val timeline=c.currentTimeline;val ahead=com.abhi.ganasuno.data.Batch17.upcoming(c.mediaItemCount,current){i->timeline.getNextWindowIndex(i,if(c.repeatMode==androidx.media3.common.Player.REPEAT_MODE_ALL)androidx.media3.common.Player.REPEAT_MODE_ALL else androidx.media3.common.Player.REPEAT_MODE_OFF,c.shuffleModeEnabled)}.toSet();val order=com.abhi.ganasuno.data.Batch17.queueOrder(c.mediaItemCount,current){i->timeline.getNextWindowIndex(i,if(c.repeatMode==androidx.media3.common.Player.REPEAT_MODE_ALL)androidx.media3.common.Player.REPEAT_MODE_ALL else androidx.media3.common.Player.REPEAT_MODE_OFF,c.shuffleModeEnabled)};order.take(500).forEach{index->val song=fromMediaItem(c.getMediaItemAt(index));val row=LinearLayout(this).apply{orientation=LinearLayout.HORIZONTAL;gravity=android.view.Gravity.CENTER_VERTICAL;setPadding(0,8,0,8)};val img=ImageView(this).apply{scaleType=ImageView.ScaleType.CENTER_CROP};val size=(50*resources.displayMetrics.density).toInt();row.addView(img,LinearLayout.LayoutParams(size,size));ImageLoader.load(song.thumb,img,R.drawable.ic_placeholder);val label=TextView(this).apply{text=(if(index==current)"NOW PLAYING\n" else if(index !in ahead)"EARLIER / OUTSIDE UP NEXT\n" else "UP NEXT\n")+song.title+"\n"+song.artist;setPadding(16,0,8,0);maxLines=3};row.addView(label,LinearLayout.LayoutParams(0,-2,1f));row.setOnClickListener{if(index<c.mediaItemCount&&c.getMediaItemAt(index).mediaId==song.id){dialog.dismiss();choose(song.title,listOf("Play now","Move up in queue","Move down in queue","Remove","Move to play next (shuffle off)","Add to Playlist")){n->if(n==5){addPlaylist(song);return@choose};if(index>=c.mediaItemCount||c.getMediaItemAt(index).mediaId!=song.id){toast("Queue changed");return@choose};when(n){0->{c.seekTo(index,0);c.play()};1->if(index>0)c.moveMediaItem(index,index-1);2->if(index<c.mediaItemCount-1)c.moveMediaItem(index,index+1);3->c.removeMediaItem(index);4->{val now=c.currentMediaItemIndex;val target=com.abhi.ganasuno.data.Batch17.nextPosition(index,now,c.mediaItemCount);if(c.shuffleModeEnabled||target==null)toast("Disable shuffle and choose another track")else c.moveMediaItem(index,target)}};saveQueue();artworkQueue()}}else toast("Queue changed")};layout.addView(row)};if(order.isEmpty())layout.addView(TextView(this).apply{text="Queue is empty"});dialog.show()}
     private fun decadeMenu(){val h=LibraryStore.history();if(h.isEmpty()){toast("No listening history yet");return};val years=LibraryStore.releaseYears();val totals=com.abhi.ganasuno.data.Batch13.decades(h,years);val known=totals.keys.filterNotNull().sorted();val text=buildString{appendLine("Based on saved release years and actual listening time.");known.forEach{d->appendLine("${d}s · ${totals[d]!!/60000} min")};appendLine("Unknown release year · ${(totals[null]?:0L)/60000} min");appendLine("Scan local audio tags or set a release year manually. For online tracks, choose Find release year online in song actions.")};MaterialAlertDialogBuilder(this).setTitle("Music by decade").setMessage(text).setNeutralButton("Share image"){_,_->advanced.card("Music by decade",text)}.setNegativeButton("Scan local tags"){_,_->scanLocalYears(h.map{it.song}.distinctBy{it.id})}.setPositiveButton("Close",null).show()}
     private fun scanLocalYears(tracks:List<Song>){toast("Reading local audio metadata…");io.execute{var found=0;tracks.filter{it.localUri.startsWith("content://")&&LibraryStore.releaseYear(it.id)==null}.take(500).forEach{song->runCatching{val r=MediaMetadataRetriever();try{r.setDataSource(this,Uri.parse(song.localUri));val year=com.abhi.ganasuno.data.Batch13.year(r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_YEAR))?:com.abhi.ganasuno.data.Batch13.year(r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DATE));if(year!=null&&LibraryStore.releaseYear(song.id)==null){LibraryStore.setReleaseYear(song.id,year);found++}}finally{r.release()}}};ui.post{if(!isDestroyed){toast("Found $found tagged release years");decadeMenu()}}}}
     private fun analyzeTrack(song:Song){
@@ -1323,34 +1822,58 @@ class MainActivity : AppCompatActivity() {
         dialog.setOnDismissListener{ui.removeCallbacks(tick)};dialog.show();dialog.getButton(android.content.DialogInterface.BUTTON_POSITIVE).setOnClickListener{com.abhi.ganasuno.data.Diagnostics.clear();refresh()};refresh();ui.post(tick)
     }
 
-    private fun playerMore(fullscreen:Boolean){
-        choose("Player options",listOf("Song actions","Audio settings","Advanced playback","Player style","Waveform and music tags","Video",if(fullscreen)"Exit fullscreen" else "Fullscreen")){i->when(i){
-            0->controller?.currentMediaItem?.let{songActions(fromMediaItem(it),fromPlayer=true)}
-            1->choose("Audio settings",listOf("Audio quality","Device equalizer","Rotation and delay parameters","Audio output")){n->when(n){0->SettingsDialog.show(this,includeSleepTimer=false);1->com.abhi.ganasuno.ui.EqualizerDialog.show(this);2->dspMenu(includeRotation=false);3->outputPicker()}}
-            2->playbackControls(advancedOnly=true)
-            3->advanced.menuAction(1)
-            4->controller?.currentMediaItem?.let{analyzeTrack(fromMediaItem(it))}
-            5->openVideo()
-            6->{currentPlayerDialog?.dismiss();nowPlaying(!fullscreen)}
-        }}
+    private fun playerMore(fullscreen: Boolean) {
+        choose("Player options", listOf(
+            "Song actions", "Speed and pitch", "Manual fade", "Waveform and music tags", "Video",
+            if (fullscreen) "Exit fullscreen" else "Fullscreen",
+            "Add to Playlist",
+        )) { selected ->
+            when (selected) {
+                0 -> controller?.currentMediaItem?.let { songActions(fromMediaItem(it), fromPlayer = true) }
+                1 -> playbackSpeedAndPitch()
+                2 -> fadeMenu()
+                3 -> controller?.currentMediaItem?.let { analyzeTrack(fromMediaItem(it)) }
+                4 -> openVideo()
+                5 -> { currentPlayerDialog?.dismiss(); nowPlaying(!fullscreen) }
+                6 -> addCurrentSongToPlaylist()
+            }
+        }
     }
+
     private var currentPlayerDialog:androidx.appcompat.app.AlertDialog?=null
-    private fun nowPlaying(fullscreen:Boolean=false){val c=controller?:return toast("Player not ready");val song=c.currentMediaItem?.let{fromMediaItem(it)}?:return toast("Play a song first");currentPlayerDialog?.dismiss();val style=LibraryStore.option("player_style",0).coerceIn(0,3);val layout=LinearLayout(this).apply{orientation=LinearLayout.VERTICAL;setPadding(dp(16),dp(12),dp(16),dp(16));background=com.abhi.ganasuno.ui.GlassFeatureStyle.ambient(this@MainActivity)};val cover=ImageView(this).apply{scaleType=ImageView.ScaleType.CENTER_CROP;background=android.graphics.drawable.GradientDrawable().apply{setColor(0xff202024.toInt());cornerRadius=dp(22).toFloat()};clipToOutline=true};layout.addView(cover,LinearLayout.LayoutParams(-1,dp((minOf(resources.configuration.screenWidthDp-48,resources.configuration.screenHeightDp/2)).coerceIn(144,420))));cover.contentDescription="Album artwork. Swipe horizontally to change track";var coverDownX=0f;var coverDownY=0f;cover.setOnTouchListener{v,event->when(event.actionMasked){MotionEvent.ACTION_DOWN->{coverDownX=event.rawX;coverDownY=event.rawY;v.parent.requestDisallowInterceptTouchEvent(true);true};MotionEvent.ACTION_UP->{v.parent.requestDisallowInterceptTouchEvent(false);val dx=event.rawX-coverDownX;val dy=event.rawY-coverDownY;if(kotlin.math.abs(dx)>dp(48)&&kotlin.math.abs(dx)>kotlin.math.abs(dy)){if(dx>0)skipTrack(false)else skipTrack(true)}else if(fullscreen&&dy>dp(64)&&kotlin.math.abs(dy)>kotlin.math.abs(dx))currentPlayerDialog?.dismiss() else v.performClick();true};MotionEvent.ACTION_CANCEL->{v.parent.requestDisallowInterceptTouchEvent(false);true};else->true}};ImageLoader.load(song.thumb,cover,R.drawable.ic_placeholder);val title=TextView(this).apply{textSize=26f;text=song.title;setTypeface(null,android.graphics.Typeface.BOLD);setPadding(0,dp(16),0,0)};layout.addView(title);val artist=TextView(this).apply{text=song.artist;textSize=16f;alpha=.75f};layout.addView(artist);val time=TextView(this);layout.addView(time);val bar:SeekBar=if(style==1)com.abhi.ganasuno.ui.WavyProgress(this)else SeekBar(this);layout.addView(bar);var seeking=false;bar.setOnSeekBarChangeListener(object:SeekBar.OnSeekBarChangeListener{override fun onProgressChanged(b:SeekBar?,p:Int,f:Boolean){};override fun onStartTrackingTouch(b:SeekBar?){seeking=true};override fun onStopTrackingTouch(b:SeekBar?){c.seekTo((b?.progress?:0)*1000L);seeking=false}});val controls=LinearLayout(this).apply{gravity=android.view.Gravity.CENTER_VERTICAL}
+    private fun nowPlaying(fullscreen:Boolean=false){val c=controller?:return toast("Player not ready");val song=c.currentMediaItem?.let{fromMediaItem(it)}?:return toast("Play a song first");currentPlayerDialog?.dismiss();val style=LibraryStore.option("player_style",0).coerceIn(0,3);val layout=LinearLayout(this).apply{orientation=LinearLayout.VERTICAL;setPadding(dp(16),dp(12),dp(16),dp(16));background=com.abhi.ganasuno.ui.GlassFeatureStyle.ambient(this@MainActivity)};val cover=ImageView(this).apply{scaleType=ImageView.ScaleType.CENTER_CROP;background=android.graphics.drawable.GradientDrawable().apply{setColor(0xff202024.toInt());cornerRadius=dp(22).toFloat()};clipToOutline=true};val artworkSize=dp(minOf(resources.configuration.screenWidthDp-64,resources.configuration.screenHeightDp/2).coerceIn(120,420));layout.addView(cover,LinearLayout.LayoutParams(artworkSize,artworkSize).apply{gravity=android.view.Gravity.CENTER_HORIZONTAL});cover.contentDescription="Album artwork. Swipe horizontally to change track";var coverDownX=0f;var coverDownY=0f;cover.setOnTouchListener{v,event->when(event.actionMasked){MotionEvent.ACTION_DOWN->{coverDownX=event.rawX;coverDownY=event.rawY;v.parent.requestDisallowInterceptTouchEvent(true);true};MotionEvent.ACTION_UP->{v.parent.requestDisallowInterceptTouchEvent(false);val dx=event.rawX-coverDownX;val dy=event.rawY-coverDownY;if(kotlin.math.abs(dx)>dp(48)&&kotlin.math.abs(dx)>kotlin.math.abs(dy)){if(dx>0)skipTrack(false)else skipTrack(true)}else if(fullscreen&&dy>dp(64)&&kotlin.math.abs(dy)>kotlin.math.abs(dx))currentPlayerDialog?.dismiss() else v.performClick();true};MotionEvent.ACTION_CANCEL->{v.parent.requestDisallowInterceptTouchEvent(false);true};else->true}};cover.setImageResource(R.drawable.ic_placeholder);val title=TextView(this).apply{textSize=26f;text=song.title;gravity=android.view.Gravity.CENTER;setTypeface(null,android.graphics.Typeface.BOLD);setPadding(0,dp(16),0,0)};layout.addView(title);val artist=TextView(this).apply{text=song.artist;textSize=16f;gravity=android.view.Gravity.CENTER;setTextColor(com.abhi.ganasuno.ui.GlassFeatureStyle.secondary(this@MainActivity))};layout.addView(artist);val time=TextView(this).apply{gravity=android.view.Gravity.CENTER;textSize=13f;setPadding(0,dp(8),0,0)};layout.addView(time);val bar:SeekBar=if(style==1)com.abhi.ganasuno.ui.WavyProgress(this)else SeekBar(this);layout.addView(bar);var seeking=false;bar.setOnSeekBarChangeListener(object:SeekBar.OnSeekBarChangeListener{override fun onProgressChanged(b:SeekBar?,p:Int,f:Boolean){};override fun onStartTrackingTouch(b:SeekBar?){seeking=true};override fun onStopTrackingTouch(b:SeekBar?){c.seekTo((b?.progress?:0)*1000L);seeking=false}});val controls=LinearLayout(this).apply{gravity=android.view.Gravity.CENTER}
         fun button(parent:LinearLayout,label:String,action:()->Unit):Button{
             val v=Button(this).apply{text=label;isAllCaps=false;minHeight=dp(52);minimumWidth=0;textSize=13f;setPadding(dp(4),dp(8),dp(4),dp(8));backgroundTintList=null;background=com.abhi.ganasuno.ui.GlassFeatureStyle.surface(this@MainActivity,18);foreground=com.abhi.ganasuno.ui.GlassFeatureStyle.ripple(this@MainActivity,18);setTextColor(com.abhi.ganasuno.ui.GlassFeatureStyle.primary(this@MainActivity));setOnClickListener{action()}}
             parent.addView(v,LinearLayout.LayoutParams(0,-2,1f).apply{marginStart=dp(4);marginEnd=dp(4);topMargin=dp(4);bottomMargin=dp(4)});return v
         }
-        fun transport(icon:Int,label:String,large:Boolean=false,action:()->Unit):android.widget.ImageButton{
-            val v=android.widget.ImageButton(this).apply{contentDescription=label;setImageResource(icon);imageTintList=android.content.res.ColorStateList.valueOf(com.abhi.ganasuno.ui.GlassFeatureStyle.primary(this@MainActivity));scaleType=ImageView.ScaleType.FIT_CENTER;val inset=dp(if(large)16 else 14);setPadding(inset,inset,inset,inset);background=com.abhi.ganasuno.ui.GlassFeatureStyle.surface(this@MainActivity,32);foreground=com.abhi.ganasuno.ui.GlassFeatureStyle.ripple(this@MainActivity,32);setOnClickListener{action()}}
-            controls.addView(v,LinearLayout.LayoutParams(0,dp(if(large)64 else 54),1f).apply{marginStart=dp(8);marginEnd=dp(8);topMargin=dp(6);bottomMargin=dp(6)});return v
+        fun transport(icon: Int, label: String, large: Boolean = false, action: () -> Unit): android.widget.ImageButton {
+            val size = dp(if (large) 72 else 52)
+            val inset = dp(if (large) 21 else 14)
+            val button = android.widget.ImageButton(this).apply {
+                contentDescription = label
+                setImageResource(icon)
+                val color = if (large) R.color.midnight_blue else if (darkGlass) R.color.ice_blue else R.color.brand_primary
+                imageTintList = android.content.res.ColorStateList.valueOf(ContextCompat.getColor(this@MainActivity, color))
+                scaleType = ImageView.ScaleType.FIT_CENTER
+                setPadding(inset, inset, inset, inset)
+                if (large) {
+                    setBackgroundResource(R.drawable.play_button_glass)
+                    elevation = dp(5).toFloat()
+                } else {
+                    background = com.abhi.ganasuno.ui.GlassFeatureStyle.surface(this@MainActivity, 32)
+                    foreground = com.abhi.ganasuno.ui.GlassFeatureStyle.ripple(this@MainActivity, 32)
+                }
+                setOnClickListener { action() }
+            }
+            controls.addView(button, LinearLayout.LayoutParams(size, size).apply { setMargins(dp(8), dp(6), dp(8), dp(6)) })
+            return button
         }
         transport(R.drawable.ic_prev,"Previous track"){skipTrack(false)}
         val play=transport(R.drawable.ic_play,"Play",true){togglePlayback(c)}
         transport(R.drawable.ic_next,"Next track"){skipTrack(true)}
         val loading=TextView(this).apply{text="Loading audio…";textSize=12f;gravity=android.view.Gravity.CENTER;visibility=View.GONE;setTextColor(com.abhi.ganasuno.ui.GlassFeatureStyle.secondary(this@MainActivity))};layout.addView(loading)
-        val quickTitle=TextView(this).apply{text="Quick audio controls";textSize=14f;setPadding(dp(4),dp(12),0,dp(4));setTextColor(com.abhi.ganasuno.ui.GlassFeatureStyle.primary(this@MainActivity))};layout.addView(quickTitle)
         val quickAudio=LinearLayout(this);layout.addView(quickAudio)
-        val rotationButton=button(quickAudio,"8D Audio"){LibraryStore.option("rotate",if(LibraryStore.option("rotate")==1)0 else 1,true);com.abhi.ganasuno.player.EffectsSettings.refresh()}
+        val rotationButton=button(quickAudio,"8D Audio"){dspMenu()}
         val eqButton=button(quickAudio,"Equalizer"){com.abhi.ganasuno.ui.TenBandDialog.show(this)}
         val timerButton=button(quickAudio,"Sleep Timer"){com.abhi.ganasuno.ui.SettingsDialog.showSleepTimer(this)}
         fun quickIcon(button:Button,icon:Int){
@@ -1374,13 +1897,21 @@ class MainActivity : AppCompatActivity() {
             background=com.abhi.ganasuno.ui.GlassFeatureStyle.surface(this@MainActivity,16);foreground=com.abhi.ganasuno.ui.GlassFeatureStyle.ripple(this@MainActivity,16)
         }
         extra.addView(favourite,LinearLayout.LayoutParams(0,dp(48),1f).apply{marginStart=dp(4);marginEnd=dp(4)})
-        fun setFavourite(saved:Boolean){favourite.isSelected=saved;favourite.setImageResource(if(saved)R.drawable.player_heart_filled else R.drawable.player_heart_outline);favourite.setColorFilter(if(saved)0xfff4c2c2.toInt() else if(darkGlass)0xffc4c4c4.toInt() else 0xff636366.toInt());favourite.contentDescription=if(saved)"Remove from favourites" else "Add to favourites"}
+        fun setFavourite(saved:Boolean){favourite.isSelected=saved;favourite.setImageResource(if(saved)R.drawable.player_heart_filled else R.drawable.player_heart_outline);favourite.setColorFilter(if(saved)ContextCompat.getColor(this,R.color.baby_pink) else if(darkGlass)0xffc4c4c4.toInt() else 0xff636366.toInt());favourite.contentDescription=if(saved)"Remove from favourites" else "Add to favourites"}
         fun syncFavourite(){setFavourite(LibraryStore.list("favorites").any{it.id==c.currentMediaItem?.mediaId})}
         syncFavourite();favourite.setOnClickListener{c.currentMediaItem?.let{val saved=LibraryStore.toggleFavorite(fromMediaItem(it));setFavourite(saved);toast(if(saved)"Saved" else "Removed")}}
         button(extra,"Queue"){artworkQueue()};button(extra,"Lyrics"){c.currentMediaItem?.let{lyricsDialog(fromMediaItem(it))}}
         val modes=LinearLayout(this);val shuffleButton=button(modes,"Shuffle"){c.shuffleModeEnabled=!c.shuffleModeEnabled;LibraryStore.option("shuffle",if(c.shuffleModeEnabled)1 else 0,true)};val repeatButton=button(modes,"Repeat"){c.repeatMode=(c.repeatMode+1)%3;LibraryStore.option("repeat",c.repeatMode,true)}
-        val tools=LinearLayout(this);button(tools,"More options"){playerMore(fullscreen)}
-        val waveHolder=LinearLayout(this).apply{orientation=LinearLayout.VERTICAL;visibility=if(style==3)View.VISIBLE else View.GONE};layout.addView(waveHolder,layout.indexOfChild(bar)+1);var inlineWave:com.abhi.ganasuno.ui.TrackWaveform?=null;var waveGeneration=0;var waveId="";val mesh=if(style==2)com.abhi.ganasuno.ui.MeshBackdrop().apply{track(song.id)}else null;when(style){1->{title.textSize=28f;cover.scaleType=ImageView.ScaleType.CENTER_CROP;bar.progressTintList=android.content.res.ColorStateList.valueOf(0xffa78bfa.toInt())};2->{layout.background=mesh;cover.scaleType=ImageView.ScaleType.CENTER_CROP;cover.background=android.graphics.drawable.GradientDrawable().apply{cornerRadius=24*resources.displayMetrics.density;setColor(0xff28283a.toInt())};cover.clipToOutline=true;title.textSize=29f;title.gravity=android.view.Gravity.CENTER;artist.gravity=android.view.Gravity.CENTER;title.setTextColor(android.graphics.Color.WHITE);artist.setTextColor(android.graphics.Color.WHITE);time.setTextColor(android.graphics.Color.WHITE);bar.progressTintList=android.content.res.ColorStateList.valueOf(0xfffff1f2.toInt())};3->{cover.layoutParams.height=(160*resources.displayMetrics.density).toInt();title.textSize=24f;bar.progressTintList=android.content.res.ColorStateList.valueOf(0xfff97316.toInt())}};if(fullscreen){val silver=android.content.res.ColorStateList.valueOf(if(darkGlass)0xffc4c4c4.toInt() else 0xff595959.toInt());bar.progressTintList=silver;bar.thumbTintList=silver};val config = resources.configuration
+        val tools = LinearLayout(this)
+        button(tools, "Add to Playlist", ::addCurrentSongToPlaylist).apply {
+            val icon = ContextCompat.getDrawable(this@MainActivity, R.drawable.ic_playlist_add)?.mutate()
+            icon?.setTint(GlassFeatureStyle.primary(this@MainActivity))
+            setCompoundDrawablesRelativeWithIntrinsicBounds(icon, null, null, null)
+            compoundDrawablePadding = dp(4)
+            setPaddingRelative(dp(10), dp(8), dp(10), dp(8))
+        }
+        button(tools, "More options") { playerMore(fullscreen) }
+        val waveHolder=LinearLayout(this).apply{orientation=LinearLayout.VERTICAL;visibility=if(style==3)View.VISIBLE else View.GONE};layout.addView(waveHolder,layout.indexOfChild(bar)+1);var inlineWave:com.abhi.ganasuno.ui.TrackWaveform?=null;var waveGeneration=0;var waveId="";val mesh=if(style==2)com.abhi.ganasuno.ui.MeshBackdrop().apply{track(song.id)}else null;when(style){1->{title.textSize=28f;cover.scaleType=ImageView.ScaleType.CENTER_CROP;bar.progressTintList=android.content.res.ColorStateList.valueOf(ContextCompat.getColor(this,R.color.ice_blue))};2->{layout.background=mesh;cover.scaleType=ImageView.ScaleType.CENTER_CROP;cover.background=android.graphics.drawable.GradientDrawable().apply{cornerRadius=24*resources.displayMetrics.density;setColor(0xff28283a.toInt())};cover.clipToOutline=true;title.textSize=29f;title.gravity=android.view.Gravity.CENTER;artist.gravity=android.view.Gravity.CENTER;title.setTextColor(android.graphics.Color.WHITE);artist.setTextColor(android.graphics.Color.WHITE);time.setTextColor(android.graphics.Color.WHITE);bar.progressTintList=android.content.res.ColorStateList.valueOf(ContextCompat.getColor(this,R.color.ice_blue))};3->{cover.layoutParams.height=(160*resources.displayMetrics.density).toInt();title.textSize=24f;bar.progressTintList=android.content.res.ColorStateList.valueOf(ContextCompat.getColor(this,R.color.ice_blue))}};val tint = android.content.res.ColorStateList.valueOf(ContextCompat.getColor(this, if(darkGlass) R.color.ice_blue else R.color.brand_primary));bar.progressTintList=tint;bar.thumbTintList=tint;val config = resources.configuration
         val compactControls = config.screenHeightDp < 640 || config.fontScale > 1.3f
         val panel = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -1393,9 +1924,9 @@ class MainActivity : AppCompatActivity() {
         panel.addView(scroll, LinearLayout.LayoutParams(-1, 0, 1f))
         panel.addView(controls, LinearLayout.LayoutParams(-1, -2))
         if (compactControls) {
-            layout.addView(extra, 0)
-            layout.addView(modes, 1)
-            layout.addView(tools, 2)
+            layout.addView(extra)
+            layout.addView(modes)
+            layout.addView(tools)
         } else {
             for (row in listOf(extra, modes, tools)) panel.addView(row, LinearLayout.LayoutParams(-1, -2))
         }
@@ -1413,7 +1944,7 @@ class MainActivity : AppCompatActivity() {
             result.onSuccess{track->waveHolder.removeAllViews();val wave=com.abhi.ganasuno.ui.TrackWaveform(this,track.analysis.peaks){f->if(c.currentMediaItem?.mediaId==current.id&&c.isCurrentMediaItemSeekable)c.seekTo((f*track.duration).toLong())};inlineWave=wave;waveHolder.addView(wave,LinearLayout.LayoutParams(-1,(100*resources.displayMetrics.density).toInt()));bar.visibility=View.GONE;status.text="Audio waveform · tap, drag or use keyboard / accessibility to seek";waveHolder.addView(status);waveHolder.addView(Button(this).apply{text="Show standard seek bar instead";setOnClickListener{bar.visibility=if(bar.visibility==View.VISIBLE)View.GONE else View.VISIBLE;text=if(bar.visibility==View.VISIBLE)"Hide standard seek bar" else "Show standard seek bar instead"}});wave.markers=LibraryStore.markers(current.id).map{it.ms.toFloat()/track.duration.coerceAtLeast(1)} }.onFailure{status.text="Waveform unavailable · standard seek bar"}
         }}}
         if(current.localUri.isBlank()){status.text="Online waveform requires extra network data; seek bar remains available.";if(!current.live){if(com.abhi.ganasuno.data.LocalTrackAnalyzer.cached(current)!=null)decode(true)else waveHolder.addView(Button(this).apply{text="Analyze online waveform";setOnClickListener{isEnabled=false;status.text="Decoding stream…";decode(true)}})}}else decode(false)
-    };var last="";val refresh=object:Runnable{override fun run(){if(!dialog.isShowing||controller!==c)return;val item=c.currentMediaItem;if(item!=null){val current=fromMediaItem(item);if(last!=current.id){last=current.id;syncFavourite();loadInlineWave(current);mesh?.track(current.id);title.text=current.title;artist.text=current.artist;(cover.drawable as? android.graphics.drawable.Animatable)?.stop();if(LibraryStore.option("animated_art")!=2||!com.abhi.ganasuno.ui.AnimatedCover.show(cover,current.id))ImageLoader.load(current.thumb,cover,R.drawable.ic_placeholder){bitmap->if(dialog.isShowing&&style!=2&&(resources.configuration.uiMode and android.content.res.Configuration.UI_MODE_NIGHT_MASK)==android.content.res.Configuration.UI_MODE_NIGHT_YES)com.abhi.ganasuno.ui.PremiumUi.applyArtwork(panel,bitmap,0f)}}};if(LibraryStore.option("animated_art")==1&&c.isPlaying&&android.animation.ValueAnimator.areAnimatorsEnabled())cover.rotation=(cover.rotation+2f)%360f else if(LibraryStore.option("animated_art")==0)cover.rotation=0f;(cover.drawable as? android.graphics.drawable.Animatable)?.let{if(c.isPlaying&&!it.isRunning)it.start()else if(!c.isPlaying&&it.isRunning)it.stop()};if(c.isPlaying&&android.animation.ValueAnimator.areAnimatorsEnabled())mesh?.advance();val state=MiniPlaybackUi.resolve(c.currentMediaItem!=null,c.playWhenReady,c.playbackState==Player.STATE_BUFFERING,c.isPlaying || (c.playWhenReady&&c.playbackState==Player.STATE_READY),c.playerError!=null);if(play.tag!=state.showPause){play.tag=state.showPause;play.setImageResource(if(state.showPause)R.drawable.ic_pause else R.drawable.ic_play);play.contentDescription=if(state.showPause)"Pause" else "Play"};loading.visibility=if(state.showLoading)View.VISIBLE else View.GONE;syncQuickAudio();shuffleButton.isSelected=c.shuffleModeEnabled;shuffleButton.text=if(c.shuffleModeEnabled)"Shuffle on" else "Shuffle off";repeatButton.text=listOf("Repeat off","Repeat one","Repeat all")[c.repeatMode];time.text="${formatTime(c.currentPosition)} / ${formatTime(c.duration)}";inlineWave?.progress=com.abhi.ganasuno.data.Batch13.fraction(c.currentPosition,c.duration);if(!seeking){bar.max=(c.duration.coerceAtLeast(0L)/1000).coerceAtMost(Int.MAX_VALUE.toLong()).toInt();bar.progress=(c.currentPosition/1000).coerceIn(0L,bar.max.toLong()).toInt()};ui.postDelayed(this,400)}};dialog.setOnDismissListener{(cover.drawable as? android.graphics.drawable.Animatable)?.stop();cover.tag=null;waveGeneration++;ui.removeCallbacks(refresh);if(currentPlayerDialog===dialog)currentPlayerDialog=null};dialog.show();currentPlayerDialog=dialog;dialog.window?.let { window ->
+    };var last="";val refresh=object:Runnable{override fun run(){if(!dialog.isShowing||controller!==c)return;val item=c.currentMediaItem;if(item!=null){val current=fromMediaItem(item);if(last!=current.id){last=current.id;syncFavourite();loadInlineWave(current);mesh?.track(current.id);title.text=current.title;artist.text=current.artist;(cover.drawable as? android.graphics.drawable.Animatable)?.stop();if(LibraryStore.option("animated_art")!=2||!com.abhi.ganasuno.ui.AnimatedCover.show(cover,current.id))ImageLoader.load(current.thumb,cover,R.drawable.ic_placeholder){bitmap->if(dialog.isShowing&&style!=2&&c.currentMediaItem?.mediaId==current.id)com.abhi.ganasuno.ui.PremiumUi.applyArtwork(panel,bitmap,0f,darkGlass,LibraryStore.option("glass_reduced")==0)}}};if(LibraryStore.option("animated_art")==1&&c.isPlaying&&android.animation.ValueAnimator.areAnimatorsEnabled())cover.rotation=(cover.rotation+2f)%360f else if(LibraryStore.option("animated_art")==0)cover.rotation=0f;(cover.drawable as? android.graphics.drawable.Animatable)?.let{if(c.isPlaying&&!it.isRunning)it.start()else if(!c.isPlaying&&it.isRunning)it.stop()};if(c.isPlaying&&android.animation.ValueAnimator.areAnimatorsEnabled())mesh?.advance();val state=MiniPlaybackUi.resolve(c.currentMediaItem!=null,c.playWhenReady,c.playbackState==Player.STATE_BUFFERING,c.isPlaying || (c.playWhenReady&&c.playbackState==Player.STATE_READY),c.playerError!=null);if(play.tag!=state.showPause){play.tag=state.showPause;play.setImageResource(if(state.showPause)R.drawable.ic_pause else R.drawable.ic_play);play.contentDescription=if(state.showPause)"Pause" else "Play"};loading.visibility=if(state.showLoading)View.VISIBLE else View.GONE;syncQuickAudio();shuffleButton.isSelected=c.shuffleModeEnabled;shuffleButton.text=if(c.shuffleModeEnabled)"Shuffle on" else "Shuffle off";repeatButton.text=listOf("Repeat off","Repeat one","Repeat all")[c.repeatMode];time.text="${formatTime(c.currentPosition)} / ${formatTime(c.duration)}";inlineWave?.progress=com.abhi.ganasuno.data.Batch13.fraction(c.currentPosition,c.duration);if(!seeking){bar.max=(c.duration.coerceAtLeast(0L)/1000).coerceAtMost(Int.MAX_VALUE.toLong()).toInt();bar.progress=(c.currentPosition/1000).coerceIn(0L,bar.max.toLong()).toInt()};ui.postDelayed(this,400)}};dialog.setOnDismissListener{(cover.drawable as? android.graphics.drawable.Animatable)?.stop();cover.tag=null;waveGeneration++;ui.removeCallbacks(refresh);if(currentPlayerDialog===dialog){currentPlayerDialog=null;refreshPlayerFavourite=null}};dialog.show();currentPlayerDialog=dialog;refreshPlayerFavourite=::syncFavourite;dialog.window?.let { window ->
             window.setLayout(if (fullscreen) -1 else window.attributes.width, if (fullscreen) -1 else dp((config.screenHeightDp - 32).coerceAtLeast(1)))
         };ui.post(refresh)}
     private fun lyricsDialog(song:Song){val saved=LibraryStore.lyric(song.id);choose("Lyrics · ${song.title}",listOf("Show saved lyrics","Fetch using preferred provider","Add or edit local LRC","Timing offset","More lyrics tools","Choose lyrics provider")){i->when(i){0->if(saved.isBlank())toast("No saved lyrics")else showLyrics(song,saved);1->{toast("Fetching lyrics");io.execute{val r=runCatching{Lyrics.fetch(song,LibraryStore.option("lyrics_provider",0))};r.onSuccess{LibraryStore.setLyric(song.id,it)};ui.post{if(!isDestroyed)r.onSuccess{showLyrics(song,it)}.onFailure{toast(it.message?:"Lyrics unavailable")}}}};2->editLyrics(song,saved);3->ask("Offset in milliseconds",LibraryStore.option("lyric_offset").toString()){v->val n=v.toIntOrNull();if(n!=null&&n in -30000..30000)LibraryStore.option("lyric_offset",n,true)else toast("Enter -30000 to 30000")};4->if(saved.isBlank())toast("Save lyrics first")else advanced.lyrics(song,saved);5->choose("Preferred lyrics provider · online providers receive artist and title",Lyrics.providers){n->LibraryStore.option("lyrics_provider",n,true);lyricsDialog(song)}}}}

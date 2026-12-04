@@ -24,7 +24,23 @@ class PublicCatalogueTools(private val a:Activity,private val io:Executor){
     private fun <T> task(action:(String)->T,done:(T)->Unit){withKey{k->val serial=++generation;toast("Fetching public metadata…");io.execute{val result=runCatching{action(k)};a.runOnUiThread{if(!a.isDestroyed&&!a.isFinishing&&serial==generation)result.onSuccess(done).onFailure{toast("Catalogue unavailable: check API key, quota, region or network")}}}}}
     private fun open(kind:String,id:String){runCatching{a.startActivity(Intent.createChooser(Intent(Intent.ACTION_VIEW,Uri.parse(Batch16.publicUrl(kind,id))).addCategory(Intent.CATEGORY_BROWSABLE),"Open on YouTube or browser").putExtra(Intent.EXTRA_EXCLUDE_COMPONENTS,arrayOf(android.content.ComponentName(a,com.abhi.ganasuno.MainActivity::class.java))))}.onFailure{toast("No browser available")}}
     private fun message(title:String,body:String){MaterialAlertDialogBuilder(a).setTitle(title).setMessage(body).setPositiveButton("Close",null).show()}
-    fun show(){choose("Public catalogue · official YouTube metadata",listOf("Search music videos","Search artist channels","Search public playlists","Recent music video uploads","Popular music videos · ${region()}","Open public playlist URL / ID","Saved playlist snapshots (offline)","Set catalogue result limit","Set / replace API key","Forget API key","Clear cached playlist metadata","Discover public playlists by theme")){n->when(n){0,1,2->ask("Search query"){q->if(q.isBlank())toast("Enter a search query")else search(q,listOf("video","channel","playlist")[n])};3->ask("Recent music uploads · search artist or genre"){q->if(q.isBlank())toast("Enter a query")else task({PublicCatalogue.search(it,q,"video",region(),limit(),true)}){rows->entries("Recent uploads · last 30 days",rows)}};4->task({PublicCatalogue.popular(it,region(),limit())}){rows->entries("Popular music videos · ${region()}",rows)};5->ask("Public YouTube playlist URL or ID"){raw->val id=V8Core.playlistId(raw);if(id==null)toast("Invalid playlist reference")else playlist(id,id)};6->saved();7->choose("Maximum returned results per discovery request",listOf("10","20","30","50","100")){i->LibraryStore.option("home_limit",listOf(10,20,30,50,100)[i],true);toast("Result limit saved")};8->ask("YouTube Data API key · session only",true){raw->if(Batch16.keyLooksValid(raw)){key=raw;toast("Session key set")}else toast("Invalid API key format")};9->{generation++;key="";toast("Session key forgotten")};10->{generation++;PublicCatalogue.clear(a);toast("Cached public metadata cleared")};11->featured()}}}
+    fun show(){choose("Public catalogue · official YouTube metadata",listOf("Search music videos","Search artist channels","Search public playlists","Recent music video uploads","Popular music videos · ${region()}","Open public playlist URL / ID","Saved playlist snapshots (offline)","Discover public playlists by theme")){n->when(n){0,1,2->ask("Search query"){q->if(q.isBlank())toast("Enter a search query")else search(q,listOf("video","channel","playlist")[n])};3->ask("Recent music uploads · search artist or genre"){q->if(q.isBlank())toast("Enter a query")else task({PublicCatalogue.search(it,q,"video",region(),limit(),true)}){rows->entries("Recent uploads · last 30 days",rows)}};4->task({PublicCatalogue.popular(it,region(),limit())}){rows->entries("Popular music videos · ${region()}",rows)};5->ask("Public YouTube playlist URL or ID"){raw->val id=V8Core.playlistId(raw);if(id==null)toast("Invalid playlist reference")else playlist(id,id)};6->saved();7->featured()}}}
+    fun settings() {
+        choose("Online catalogue", listOf("Set or replace session API key", "Forget session API key", "Clear cached playlist metadata")) {
+            when (it) {
+                0 -> ask("YouTube Data API key · session only", true) { raw ->
+                    if (Batch16.keyLooksValid(raw)) {
+                        generation++
+                        key = raw
+                        toast("Session key set")
+                    } else toast("Invalid API key format")
+                }
+                1 -> { generation++; key = ""; toast("Session key forgotten") }
+                2 -> { generation++; PublicCatalogue.clear(a); toast("Cached public metadata cleared") }
+            }
+        }
+    }
+
     private fun curatorPrefs()=a.getSharedPreferences("curators_v23",android.content.Context.MODE_PRIVATE)
     private fun curators()=curatorPrefs().getString("ids","").orEmpty().split(',').filter{Batch16.valid("channel",it)}.distinct().take(30)
     fun curator(){val old=curators();choose("Curator channels · saved locally",listOf("Add or browse curator")+old){n->if(n==0)ask("Curator YouTube channel ID or /channel/ URL"){raw->val id=Batch22.channel(raw);if(id==null)toast("Enter a UC channel ID or channel URL")else{curatorPrefs().edit().putString("ids",Batch23.addChannel(old,id).joinToString(",")).apply();curatorActions(id)}}else curatorActions(old[n-1])}}

@@ -37,6 +37,9 @@ jobs:
           [[ "$version" =~ ^[0-9]+(\.[0-9]+)+$ && "$code" =~ ^[0-9]+$ && "v$version" == "$GITHUB_REF_NAME" ]]
           echo "VERSION_CODE=$code" >> "$GITHUB_ENV"
           echo "VERSION_NAME=$version" >> "$GITHUB_ENV"
+      - uses: ./.github/actions/android-firebase-config
+        with:
+          config: ${{ secrets.FIREBASE_ANDROID_CONFIG_B64 }}
       - name: Build release candidate
         run: |
           chmod +x gradlew

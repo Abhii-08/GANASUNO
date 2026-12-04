@@ -25,7 +25,7 @@ class EndlessQueue(unittest.TestCase):
             "EndlessQueuePolicy.shouldRefill",
             "getNextWindowIndex(index, Player.REPEAT_MODE_OFF, p.shuffleModeEnabled)",
             "mixRetryAt = SystemClock.elapsedRealtime() + EndlessQueuePolicy.RETRY_MS",
-            "onNext == null && SystemClock.elapsedRealtime() < mixRetryAt",
+            "onNext == null && (mixFailures >= 3 || SystemClock.elapsedRealtime() < mixRetryAt)",
         ):
             self.assertIn(expected, SERVICE)
         self.assertNotIn("attemptedMix", SERVICE)

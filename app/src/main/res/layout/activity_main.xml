@@ -12,21 +12,43 @@
             <TextView android:id="@+id/sectionTitle" android:layout_width="match_parent" android:layout_height="wrap_content" android:text="Home" android:textSize="32sp" android:letterSpacing="-0.035" android:textColor="?attr/colorOnSurface" android:textStyle="bold" android:maxLines="2" android:ellipsize="end" />
             <TextView android:id="@+id/sectionSubtitle" android:layout_width="match_parent" android:layout_height="wrap_content" android:text="Your music, your way" android:textSize="14sp" android:textAppearance="?attr/textAppearanceBodySmall" android:textColor="?attr/colorOnSurfaceVariant" android:paddingTop="4dp" />
         </LinearLayout>
-        <com.google.android.material.button.MaterialButton android:id="@+id/btnSectionMore" style="@style/Widget.Material3.Button.TextButton" android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="More" />
-        <ImageButton
-            android:id="@+id/btnSettings"
+        <com.google.android.material.button.MaterialButton android:id="@+id/btnSectionMore" style="@style/Widget.Material3.Button.TextButton" android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="Manage" android:visibility="gone" />
+        <FrameLayout
+            android:id="@+id/homeProfile"
             android:layout_width="48dp"
             android:layout_height="48dp"
-            android:background="@drawable/glass_settings_field"
-            android:padding="9dp"
-            android:contentDescription="@string/settings"
-            android:src="@drawable/ic_settings_menu" />
+            android:layout_marginStart="20dp"
+            android:visibility="gone">
+            <ImageButton
+                android:id="@+id/btnProfile"
+                android:layout_width="match_parent"
+                android:layout_height="match_parent"
+                android:background="@drawable/glass_profile_field"
+                android:padding="11dp"
+                android:contentDescription="Profile"
+                android:src="@drawable/ic_profile" />
+            <TextView
+                android:id="@+id/profileInitial"
+                android:layout_width="match_parent"
+                android:layout_height="match_parent"
+                android:gravity="center"
+                android:padding="8dp"
+                android:maxLines="1"
+                android:autoSizeTextType="uniform"
+                android:autoSizeMinTextSize="12sp"
+                android:autoSizeMaxTextSize="22sp"
+                android:autoSizeStepGranularity="1sp"
+                android:textColor="@color/brand_primary"
+                android:textStyle="bold"
+                android:importantForAccessibility="no"
+                android:visibility="gone" />
+        </FrameLayout>
     </LinearLayout>
 
     <LinearLayout android:id="@+id/searchBox" android:layout_width="match_parent" android:layout_height="wrap_content" android:orientation="horizontal" android:gravity="center_vertical" android:layout_marginHorizontal="20dp" android:layout_marginBottom="12dp" android:background="@drawable/search_field" android:paddingHorizontal="4dp" android:visibility="gone">
         <ImageButton android:id="@+id/btnSearchGo" android:layout_width="48dp" android:layout_height="48dp" android:src="@drawable/glass_search" android:background="@drawable/glass_touch" android:contentDescription="Search music" android:padding="12dp" />
         <com.google.android.material.textfield.TextInputEditText
-            android:id="@+id/search" android:layout_width="0dp" android:layout_weight="1" android:layout_height="wrap_content" android:minHeight="48dp" android:paddingVertical="10dp" android:paddingStart="0dp" android:paddingEnd="12dp" android:background="@android:color/transparent" android:textColor="?attr/colorOnSurface" android:textColorHint="?attr/colorOnSurfaceVariant" android:textSize="14sp" android:hint="Artists, Albums, Playlists, and More" android:imeOptions="actionSearch" android:inputType="text" android:maxLines="1" android:singleLine="true" />
+            android:id="@+id/search" android:layout_width="0dp" android:layout_weight="1" android:layout_height="wrap_content" android:minHeight="48dp" android:paddingVertical="10dp" android:paddingStart="0dp" android:paddingEnd="12dp" android:background="@android:color/transparent" android:textColor="?attr/colorOnSurface" android:textColorHint="?attr/colorOnSurfaceVariant" android:textSize="14sp" android:hint="Search songs, artists and albums" android:imeOptions="actionSearch" android:inputType="text" android:maxLines="1" android:singleLine="true" />
         <ImageButton android:id="@+id/btnSearchClear" android:layout_width="48dp" android:layout_height="48dp" android:src="@drawable/ic_close" android:background="@drawable/glass_touch" android:contentDescription="Clear search" android:visibility="gone" />
     </LinearLayout>
     <HorizontalScrollView android:id="@+id/suggestScroll" android:layout_width="match_parent" android:layout_height="wrap_content" android:scrollbars="none" android:visibility="gone">
@@ -61,6 +83,8 @@
             android:layout_height="wrap_content"
             android:layout_marginEnd="6dp"
             android:layout_weight="1"
+            android:backgroundTint="@color/ice_blue"
+            android:textColor="@color/midnight_blue"
             android:text="@string/play_all" />
 
         <com.google.android.material.button.MaterialButton
@@ -72,6 +96,16 @@
             android:layout_weight="1"
             android:text="@string/smart_shuffle" />
     </LinearLayout>
+
+    <Button
+        android:id="@+id/btnAddSongs"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginHorizontal="20dp"
+        android:layout_marginBottom="8dp"
+        android:minHeight="48dp"
+        android:text="Add Songs"
+        android:visibility="gone" />
 
     <FrameLayout
         android:layout_width="match_parent"
@@ -106,6 +140,13 @@
             android:textAppearance="?attr/textAppearanceBodyLarge"
             android:visibility="gone" />
     </FrameLayout>
+
+    <FrameLayout
+        android:id="@+id/addSongsHost"
+        android:layout_width="match_parent"
+        android:layout_height="0dp"
+        android:layout_weight="1"
+        android:visibility="gone" />
 
     </LinearLayout>
     <LinearLayout android:id="@+id/playerDock" android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_gravity="bottom|center_horizontal" android:orientation="vertical" android:paddingHorizontal="16dp" android:paddingBottom="12dp" android:clipChildren="false" android:clipToPadding="false">
@@ -172,7 +213,7 @@
                 android:id="@+id/miniBuffering"
                 android:layout_width="20dp"
                 android:layout_height="20dp"
-                android:indeterminateTint="#8E8E93"
+                android:indeterminateTint="@color/ice_blue"
                 android:visibility="gone" />
 
             <ImageButton
@@ -192,11 +233,11 @@
                 android:src="@drawable/ic_prev" />
 
             <ImageButton
-                android:id="@+id/miniPlay" app:tint="#FFFFFF"
+                android:id="@+id/miniPlay" app:tint="@color/midnight_blue"
                 android:layout_marginStart="6dp"
                 android:layout_width="48dp"
                 android:layout_height="48dp"
-                android:background="@drawable/glass_touch"
+                android:background="@drawable/play_button_glass"
                 android:contentDescription="@string/play_pause"
                 android:src="@drawable/ic_play" />
 
@@ -214,8 +255,6 @@
         <TextView android:id="@+id/navHome" android:layout_width="0dp" android:layout_weight="1" android:layout_height="wrap_content" android:minHeight="56dp" android:gravity="center" android:text="Listen Now" android:textSize="11sp" android:drawableTop="@drawable/nav_listen" android:drawableTint="#A0A0A0" android:textColor="#A0A0A0" android:drawablePadding="2dp" android:paddingTop="5dp" android:paddingBottom="5dp" android:background="@drawable/glass_touch" android:clickable="true" android:focusable="true" android:contentDescription="Listen Now" />
         <TextView android:id="@+id/navSearch" android:layout_width="0dp" android:layout_weight="1" android:layout_height="wrap_content" android:minHeight="56dp" android:gravity="center" android:text="Search" android:textSize="11sp" android:drawableTop="@drawable/glass_search" android:drawableTint="#A0A0A0" android:textColor="#A0A0A0" android:drawablePadding="2dp" android:paddingTop="5dp" android:paddingBottom="5dp" android:background="@drawable/glass_touch" android:clickable="true" android:focusable="true" android:contentDescription="Search" />
         <TextView android:id="@+id/navLibrary" android:layout_width="0dp" android:layout_weight="1" android:layout_height="wrap_content" android:minHeight="56dp" android:gravity="center" android:text="Library" android:textSize="11sp" android:drawableTop="@drawable/nav_library" android:drawableTint="#A0A0A0" android:textColor="#A0A0A0" android:drawablePadding="2dp" android:paddingTop="5dp" android:paddingBottom="5dp" android:background="@drawable/glass_touch" android:clickable="true" android:focusable="true" android:contentDescription="Library" />
-        <TextView android:id="@+id/navPlayer" android:visibility="gone" android:layout_width="0dp" android:layout_weight="1" android:layout_height="wrap_content" android:minHeight="56dp" android:gravity="center" android:text="Player" android:textSize="11sp" android:drawableTop="@drawable/ic_play" android:drawableTint="#A0A0A0" android:textColor="#A0A0A0" android:drawablePadding="2dp" android:paddingTop="5dp" android:paddingBottom="5dp" android:background="@drawable/glass_touch" android:clickable="true" android:focusable="true" android:contentDescription="Player" />
-        <TextView android:id="@+id/navSettings" android:visibility="gone" android:layout_width="0dp" android:layout_weight="1" android:layout_height="wrap_content" android:minHeight="56dp" android:gravity="center" android:text="Settings" android:textSize="11sp" android:drawableTop="@drawable/ic_settings" android:drawableTint="#A0A0A0" android:textColor="#A0A0A0" android:drawablePadding="2dp" android:paddingTop="5dp" android:paddingBottom="5dp" android:background="@drawable/glass_touch" android:clickable="true" android:focusable="true" android:contentDescription="Settings" />
     </com.abhi.ganasuno.ui.LiquidGlassSurface>
     </LinearLayout>
 </FrameLayout>

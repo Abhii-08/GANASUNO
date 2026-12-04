@@ -6,6 +6,10 @@ Use the existing permanent signing configuration and the four GitHub Actions sig
 
 Use JDK 17, the Gradle wrapper and Android SDK 36. The signing-test workflow produces a private artifact when manually dispatched. Run the device checks using the exact candidate commit and signature.
 
+For local or extracted-source Android builds, place the Firebase Android client configuration for package `com.abhi.ganasuno` in `app/google-services.json`. For repository builds, configure the Actions secret `FIREBASE_ANDROID_CONFIG_B64` with a single-line base64 encoding of this file. The workflow validates the package and project, and the file stays outside source and CI artifact uploads. Fork pull requests lack access to the repository secret.
+
+For a manual release candidate, run Android SDK `zipalign` on a copy of the unsigned APK if alignment verification requires it. Run `apksigner sign --ks PATH_TO_ORIGINAL_KEYSTORE --ks-key-alias ganasuno --out GANASUNO-v1.2.apk PATH_TO_ALIGNED_APK` in a local terminal and enter passwords at its secure prompts. Verify with `apksigner verify --verbose --print-certs GANASUNO-v1.2.apk` and check the certificate SHA-256 against the published v1.1 APK. Use a separate emulator or test device for the in-place upgrade. Keep the original keystore and v1.1 artifacts intact.
+
 ```powershell
 .\gradlew.bat :app:assembleFossDebug :app:assembleFossRelease :app:lintFossRelease :app:testFossDebugUnitTest :app:verifyReleaseDependencies
 python -m unittest discover -s tests
@@ -22,7 +26,7 @@ The stable API uses a standalone `versionCode: N` release-note line and the exac
 4. Extract the source ZIP to a clean folder and build the FOSS release from that tree with JDK 17. Verify that a user can build and sign their own install without the private signing configuration. Publish the source file alongside the exact APK without charge and retain availability while offering that APK.
 
 ```powershell
-python tools/package_release_source.py (git rev-parse HEAD) 1.1
+python tools/package_release_source.py (git rev-parse HEAD) 1.2
 ```
 
 ## Publication

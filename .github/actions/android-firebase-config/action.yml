@@ -1,0 +1,33 @@
+name: Restore Android Firebase configuration
+description: Install the repository's untracked Google Services configuration for this build
+inputs:
+  config:
+    description: Base64 Google Services Android configuration
+    required: true
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      env:
+        FIREBASE_ANDROID_CONFIG_B64: ${{ inputs.config }}
+      run: |
+        set -euo pipefail
+        if [[ -z "$FIREBASE_ANDROID_CONFIG_B64" ]]; then
+          echo "::error::Set the FIREBASE_ANDROID_CONFIG_B64 Actions secret before building Android."
+          exit 1
+        fi
+        umask 077
+        printf '%s' "$FIREBASE_ANDROID_CONFIG_B64" | base64 --decode > app/google-services.json
+        python3 - <<'PY'
+        import json
+        from pathlib import Path
+        try:
+            config = json.loads(Path("app/google-services.json").read_text(encoding="utf-8-sig"))
+            assert config["project_info"]["project_id"] == "sanasuno-abhii-08"
+            assert any(
+                client["client_info"]["android_client_info"]["package_name"] == "com.abhi.ganasuno"
+                for client in config["client"]
+            )
+        except (AssertionError, KeyError, ValueError, TypeError):
+            raise SystemExit("Firebase configuration does not match the GANASUNO Android app")
+        PY

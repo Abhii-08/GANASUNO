@@ -1,5 +1,11 @@
 package com.abhi.ganasuno.data
 
+import kotlinx.coroutines.suspendCancellableCoroutine
+import okhttp3.Call
+import okhttp3.Callback
+import okhttp3.Response
+import kotlin.coroutines.resume
+import kotlin.coroutines.resumeWithException
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -56,6 +62,45 @@ object YtApi {
         filter: String = FILTER_SONG,
         limit: Int = 200,
     ): List<Song> {
+        return http.newCall(searchRequest(query, filter)).execute().use { response ->
+            parse(searchJson(response, limit), limit.coerceIn(1, 200))
+        }
+    }
+
+    internal suspend fun searchArtists(query: String): List<MusicArtist> =
+        searchAsync(query, "EgWKAQIgAWoMEA4QChADEAQQCRAF", 30, ::parseArtists)
+
+    internal suspend fun searchSongsAsync(query: String, limit: Int): List<Song> =
+        searchAsync(query, FILTER_SONG, limit) { parse(it, limit) }
+
+    private suspend fun <T> searchAsync(query: String, filter: String, limit: Int, parse: (JSONObject) -> T): T =
+        suspendCancellableCoroutine { continuation ->
+            val call = http.newCall(searchRequest(query, filter))
+            call.timeout().timeout(12, TimeUnit.SECONDS)
+            continuation.invokeOnCancellation { call.cancel() }
+            call.enqueue(object : Callback {
+                override fun onFailure(call: Call, e: IOException) {
+                    if (continuation.isActive) continuation.resumeWithException(e)
+                }
+
+                override fun onResponse(call: Call, response: Response) {
+                    response.use {
+                        val result = runCatching { parse(searchJson(it, limit)) }
+                        if (continuation.isActive) continuation.resumeWith(result)
+                    }
+                }
+            })
+        }
+
+    private fun searchJson(response: Response, limit: Int): JSONObject {
+        if (!response.isSuccessful) throw IOException("HTTP ${response.code}")
+        val source = response.body?.source() ?: throw IOException("Empty response")
+        val budget = Batch14.mediaBudget(limit)
+        if (source.request(budget + 1)) throw IOException("Search response exceeds configured safety limit")
+        return JSONObject(source.readUtf8())
+    }
+
+    private fun searchRequest(query: String, filter: String): Request {
         val client =
             JSONObject()
                 .put("clientName", CLIENT_NAME)
@@ -70,42 +115,46 @@ object YtApi {
                 .put("query", query)
                 .put("params", filter)
 
-        val request =
-            Request
-                .Builder()
-                .url(SEARCH_URL)
-                .header("User-Agent", WEB_UA)
-                .header("X-Goog-Api-Format-Version", "1")
-                .header("X-YouTube-Client-Name", "1")
-                .header("X-YouTube-Client-Version", CLIENT_VERSION)
-                .header("x-origin", "https://music.youtube.com")
-                .header("Referer", "https://music.youtube.com/")
-                .post(body.toString().toRequestBody("application/json".toMediaType()))
-                .build()
-
-        http.newCall(request).execute().use { response ->
-            if (!response.isSuccessful) throw IOException("HTTP ${response.code}")
-            val source = response.body?.source() ?: throw IOException("Empty response")
-            val budget = Batch14.mediaBudget(limit)
-            if (source.request(budget+1)) throw IOException("Search response exceeds configured safety limit")
-            val text = source.readUtf8()
-            return parse(JSONObject(text),limit.coerceIn(1,200))
-        }
+        return Request.Builder()
+            .url(SEARCH_URL)
+            .header("User-Agent", WEB_UA)
+            .header("X-Goog-Api-Format-Version", "1")
+            .header("X-YouTube-Client-Name", "1")
+            .header("X-YouTube-Client-Version", CLIENT_VERSION)
+            .header("x-origin", "https://music.youtube.com")
+            .header("Referer", "https://music.youtube.com/")
+            .post(body.toString().toRequestBody("application/json".toMediaType()))
+            .build()
     }
+
+    private fun searchSections(root: JSONObject) =
+        root.optJSONObject("contents")?.optJSONObject("tabbedSearchResultsRenderer")
+            ?.optJSONArray("tabs")?.optJSONObject(0)?.optJSONObject("tabRenderer")
+            ?.optJSONObject("content")?.optJSONObject("sectionListRenderer")?.optJSONArray("contents")
+
+    internal fun parseArtists(root: JSONObject): List<MusicArtist> = buildList {
+        val sections = searchSections(root) ?: return@buildList
+        for (index in 0 until sections.length()) {
+            val items = sections.optJSONObject(index)?.optJSONObject("musicShelfRenderer")
+                ?.optJSONArray("contents") ?: continue
+            for (row in 0 until items.length()) {
+                val renderer = items.optJSONObject(row)?.optJSONObject("musicResponsiveListItemRenderer") ?: continue
+                val endpoint = renderer.optJSONObject("navigationEndpoint")?.optJSONObject("browseEndpoint")
+                val kind = endpoint?.optJSONObject("browseEndpointContextSupportedConfigs")
+                    ?.optJSONObject("browseEndpointContextMusicConfig")?.optString("pageType")
+                if (endpoint == null || (!kind.isNullOrEmpty() && kind != "MUSIC_PAGE_TYPE_ARTIST")) continue
+                val id = endpoint.optString("browseId")
+                val canonicalId = if (id.startsWith("MPLAUC") && id.length == 28) id.removePrefix("MPLA") else id
+                val artist = MusicArtist(canonicalId,
+                    runsOf(renderer, 0).firstOrNull().orEmpty().trim(), artwork(renderer))
+                if (artist.valid()) add(artist)
+            }
+        }
+    }.distinctBy { it.id }.take(30)
 
     private fun parse(root: JSONObject, limit:Int): List<Song> {
         val out = ArrayList<Song>()
-        val sections =
-            root
-                .optJSONObject("contents")
-                ?.optJSONObject("tabbedSearchResultsRenderer")
-                ?.optJSONArray("tabs")
-                ?.optJSONObject(0)
-                ?.optJSONObject("tabRenderer")
-                ?.optJSONObject("content")
-                ?.optJSONObject("sectionListRenderer")
-                ?.optJSONArray("contents")
-                ?: return out
+        val sections = searchSections(root) ?: return out
 
         val explicitIds=mutableSetOf<String>()
         sectionsLoop@ for (i in 0 until sections.length()) {
@@ -169,6 +218,7 @@ object YtApi {
     private val durationRegex = Regex("^\\d+(:\\d{2}){1,2}$")
 
     private fun toSong(renderer: JSONObject): Song? {
+        if (renderer.optString("musicItemRendererDisplayPolicy") == "MUSIC_ITEM_RENDERER_DISPLAY_POLICY_GREY_OUT") return null
         val id = videoIdOf(renderer) ?: return null
         val title = runsOf(renderer, 0).firstOrNull()?.takeIf { it.isNotBlank() } ?: return null
 
@@ -182,14 +232,6 @@ object YtApi {
         val duration = parts.lastOrNull()?.takeIf { durationRegex.matches(it) } ?: ""
         val artist = parts.firstOrNull { it != duration && !it.equals("Song", ignoreCase = true) } ?: ""
 
-        val thumbs =
-            renderer
-                .optJSONObject("thumbnail")
-                ?.optJSONObject("musicThumbnailRenderer")
-                ?.optJSONObject("thumbnail")
-                ?.optJSONArray("thumbnails")
-        val thumb = thumbs?.optJSONObject(thumbs.length() - 1)?.optString("url").orEmpty()
-
         val badges = renderer.optJSONArray("badges")
         var live = false
         if (badges != null) {
@@ -200,7 +242,18 @@ object YtApi {
 
         val runs=renderer.optJSONArray("flexColumns")?.optJSONObject(1)?.optJSONObject("musicResponsiveListItemFlexColumnRenderer")?.optJSONObject("text")?.optJSONArray("runs")
         val album=(0 until (runs?.length()?:0)).mapNotNull{i->val run=runs?.optJSONObject(i)?:return@mapNotNull null;val page=run.optJSONObject("navigationEndpoint")?.optJSONObject("browseEndpoint")?.optJSONObject("browseEndpointContextSupportedConfigs")?.optJSONObject("browseEndpointContextMusicConfig")?.optString("pageType");if(page=="MUSIC_PAGE_TYPE_ALBUM")run.optString("text")else null}.firstOrNull().orEmpty()
-        return Song(id, title, artist, duration, bigger(thumb), live, album=album)
+        return Song(id, title, artist, duration, bigger(artwork(renderer)), live, album=album)
+    }
+
+    private fun artwork(renderer: JSONObject): String {
+        val thumbs =
+            renderer
+                .optJSONObject("thumbnail")
+                ?.optJSONObject("musicThumbnailRenderer")
+                ?.optJSONObject("thumbnail")
+                ?.optJSONArray("thumbnails")
+        return thumbs?.optJSONObject(thumbs.length() - 1)?.optString("url")
+            ?.takeIf { it.startsWith("https://") }.orEmpty()
     }
 
     private fun bigger(url: String): String = url.replace(Regex("=w\\d+-h\\d+"), "=w300-h300")
