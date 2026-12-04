@@ -16,14 +16,18 @@ class Browse(unittest.TestCase):
         root=ET.parse(M/'res/layout/activity_main.xml').getroot()
         nav=next(v for v in root.iter() if v.get(A+'id')=='@+id/bottomNav')
         self.assertEqual([v.get(A+'text') for v in nav if v.get(A+'visibility')!='gone'],['Listen Now','Search','Library'])
-        self.assertIn('b.btnSettings.setOnClickListener { openSettings() }',S)
+        self.assertRegex(S, r'ToolRow\("Library",\s*"Settings",[^}]+\{\s*openSettings\(\)')
         self.assertIn('b.miniTitle.setOnClickListener { nowPlaying(true) }',S)
-        self.assertIn('5->openVideo()',S)
+        more = S.split('private fun playerMore(', 1)[1].split('private var currentPlayerDialog', 1)[0]
+        self.assertIn('"Video"', more)
+        self.assertRegex(more, r'4\s*->\s*openVideo\(\)')
     def test_cards(self):
         self.assertEqual(len(re.findall(r'Genre\("',B)),20)
         self.assertIn('genres.chunked(2)',B);self.assertIn('search(genre.query)',B)
         self.assertIn('search(query)',B);self.assertIn('ImageLoader.load(song?.thumb.orEmpty()',B)
-        self.assertIn('Your frequent searches will appear here',B)
+        self.assertIn('val queries = history.take(15)', B)
+        self.assertIn('if (queries.isNotEmpty()) heading.addView(label("Frequently Searched"', B)
+        self.assertIn('action(historyButton, "Open search history", showHistory)', B)
     def test_history(self):
         self.assertIn('LibraryStore.frequentSearches()',S)
         self.assertIn('sortedByDescending',L);self.assertIn('o.remove("search_counts_v31")',L)

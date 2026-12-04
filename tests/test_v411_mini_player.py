@@ -31,12 +31,14 @@ class MiniPlayer(unittest.TestCase):
             self.assertEqual(view.get(A+'layout_height'),'48dp')
         for key in ('miniPlay','miniNext'):
             self.assertEqual(by_id['@+id/'+key].get(A+'layout_marginStart'),'6dp')
-        self.assertIn('if(b.miniPrev.visibility==View.VISIBLE)dp(6) else 0', S)
-        self.assertIn('dp(if(resources.configuration.screenWidthDp<360)4 else 6)', S)
-    def test_spinner_hidden_and_neutral(self):
+        self.assertIn('val transportGap = dp(if (resources.configuration.screenWidthDp < 360) 0 else 6)', S)
+        self.assertIn('listOf(b.miniPlay, b.miniNext).forEach', S)
+        self.assertIn('marginStart = transportGap', S)
+    def test_spinner_hidden_and_ice_blue(self):
         root=ET.parse(ROOT/'app/src/main/res/layout/activity_main.xml').getroot()
         spinner=next(v for v in root.iter() if v.get(A+'id')=='@+id/miniBuffering')
         self.assertEqual(spinner.get(A+'visibility'),'gone')
-        self.assertEqual(spinner.get(A+'indeterminateTint'),'#8E8E93')
-        self.assertIn('b.miniBuffering.indeterminateTintList=android.content.res.ColorStateList.valueOf(0xff8e8e93.toInt())',S)
+        self.assertEqual(spinner.get(A+'indeterminateTint'), '@color/ice_blue')
+        self.assertIn('val playbackTint = android.content.res.ColorStateList.valueOf(ContextCompat.getColor(this, R.color.ice_blue))', S)
+        self.assertIn('b.miniBuffering.indeterminateTintList = playbackTint', S)
 if __name__=='__main__': unittest.main()

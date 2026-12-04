@@ -8,7 +8,7 @@ S=(SRC/'MainActivity.kt').read_text()
 U=(SRC/'ui/PremiumUi.kt').read_text()
 class Premium(unittest.TestCase):
     def test_search(self):
-        self.assertIn('ui.postDelayed(job,850)',S)
+        self.assertRegex(S, r'ui\.postDelayed\(job,\s*400\)')
         self.assertIn('++requestSerial',S)
         self.assertIn('b.btnSearchClear.setOnClickListener',S)
         self.assertIn('b.suggestRow.addView',S)
@@ -22,8 +22,16 @@ class Premium(unittest.TestCase):
         self.assertIn('ValueAnimator.areAnimatorsEnabled()',U)
         self.assertIn('onLoaded?.invoke(bitmap)',(SRC/'ui/ImageLoader.kt').read_text())
     def test_home_data(self):
-        for route in ('LibraryStore.history()','Batch11.quick','Batch11.mix','LibraryStore.mostPlayed()','YtApi.search'):
-            self.assertIn(route,S.split('private fun home()')[1].split('private fun offlineHome')[0])
+        home, personalized = S.split('private fun home()', 1)[1].split('private fun refreshPersonalizedHome()', 1)
+        for route in ('LibraryStore.history()', 'Batch11.quick', 'LibraryStore.mostPlayed()',
+                      'LibraryStore.list("favorites")', 'refreshPersonalizedHome()'):
+            self.assertIn(route, home)
+        recommendations = personalized.split('private fun offlineHome', 1)[0]
+        for route in ('MusicRanking.rank(', 'MusicRecommendations.fetch(', 'render(local, emptySet())',
+                      '"Made For You"', '"Because You Listened To"', '"Recommended For You"'):
+            self.assertIn(route, recommendations)
+        fetch = (SRC/'data/MusicRecommendations.kt').read_text(encoding='utf-8')
+        self.assertIn('YtApi.searchSongsAsync(query, limit)', fetch)
     def test_library_and_details(self):
         self.assertIn('GridLayoutManager(this,2)',S)
         self.assertIn('getItemViewType', (SRC/'ui/SongAdapter.kt').read_text())
@@ -32,11 +40,18 @@ class Premium(unittest.TestCase):
         self.assertIn('collectionDetails(artist,tracks',S)
     def test_playback_routes(self):
         player=S.split('private fun playerMore(')[1].split('private fun lyricsDialog(')[0]
-        for route in ('skipTrack(false)','skipTrack(true)','shuffleModeEnabled','repeatMode','artworkQueue()','lyricsDialog(','outputPicker()','TenBandDialog.show(this)'):
-            self.assertIn(route,player)
+        for route in ('skipTrack(false)', 'skipTrack(true)', 'shuffleModeEnabled', 'repeatMode',
+                      'artworkQueue()', 'lyricsDialog(', 'TenBandDialog.show(this)', 'addCurrentSongToPlaylist'):
+            self.assertIn(route, player)
+        self.assertRegex(S, r'ToolRow\("Sound","Audio output",[^}]+\{outputPicker\(\)\}')
     def test_theme(self):
         colors={x.get('name'):x.text for x in ET.parse(MAIN/'res/values-night/colors.xml').getroot()}
-        self.assertEqual(colors['browse_surface'],'#000000')
-        self.assertEqual(colors['brand_primary'],'#8E8E93')
-        self.assertEqual(colors['browse_field'],'#252525')
+        defaults = {x.get('name'): x.text for x in ET.parse(MAIN/'res/values/colors.xml').getroot()}
+        for alias, resource, value in (
+            ('browse_surface', 'amoled_black', '#000000'),
+            ('brand_primary', 'ice_blue', '#8EC5FF'),
+            ('browse_field', 'glass_surface', '#252529'),
+        ):
+            self.assertEqual(colors[alias], f'@color/{resource}')
+            self.assertEqual(defaults[resource], value)
 if __name__=='__main__':unittest.main()

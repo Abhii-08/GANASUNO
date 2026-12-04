@@ -12,9 +12,10 @@ class V45(unittest.TestCase):
   rows=M.split('private fun settingsRows()',1)[1].split('// ------------------------------------------------------------------ search',1)[0]
   self.assertEqual(len(mapped),len(set(mapped)))
   self.assertEqual(set(mapped),set(re.findall(r'ToolRow\("([^"]+)"',rows)))
-  self.assertEqual(rows.count('ToolRow('),53)
+  self.assertEqual(rows.count('ToolRow('),50)
  def test_root_search_and_back(self):
-  for x in ['renderRows(rows,true,showHeadings=false,searchRows=all)','val candidates=if(terms.isEmpty())rows else searchRows','page=="Settings"&&settingsGroup!=null->openSettings()','settingsRows().filter{it.group in section.groups}','setOnClickListener{openSettings()}']:
+  self.assertRegex(M,r'page\s*==\s*"Settings"\s*&&\s*settingsGroup\s*!=\s*null\s*->\s*openSettings\(\)')
+  for x in ['renderRows(rows,true,showHeadings=false,searchRows=all)','val candidates=if(terms.isEmpty())rows else searchRows','settingsRows().filter{it.group in section.groups}','settingsGroup=group']:
    self.assertIn(x,M)
  def test_transport_shared(self):
   for x in ['b.miniNext.setOnClickListener { skipTrack(true) }','b.miniPrev.setOnClickListener { skipTrack(false) }','transport(R.drawable.ic_prev,"Previous track"){skipTrack(false)}','transport(R.drawable.ic_next,"Next track"){skipTrack(true)}','if(now-lastSkipAt<350L)return','if(decision.prepare || c.playbackState==Player.STATE_IDLE)c.prepare()','Action.RESTART->{c.seekToDefaultPosition();c.play()}']:
@@ -22,12 +23,20 @@ class V45(unittest.TestCase):
   self.assertEqual(M.count('c.seekToNextMediaItem()'),1)
   self.assertEqual(M.count('c.seekToPreviousMediaItem()'),1)
  def test_quick_actions_real(self):
-  for x in ['LibraryStore.option("rotate",if(LibraryStore.option("rotate")==1)0 else 1,true)','EffectsSettings.refresh()','TenBandDialog.show(this)','SettingsDialog.showSleepTimer(this)','SettingsDialog.sleepLabel()','LibraryStore.option("dsp_eq")==1','syncQuickAudio()']:
-   self.assertIn(x,M)
+  p=M.split('private fun nowPlaying(',1)[1].split('private fun lyricsDialog(',1)[0]
+  for x in ['button(quickAudio,"8D Audio"){dspMenu()}','TenBandDialog.show(this)','SettingsDialog.showSleepTimer(this)','SettingsDialog.sleepLabel()','LibraryStore.option("dsp_eq")==1','syncQuickAudio()']:
+   self.assertIn(x,p)
+  stereo=(SRC/'ui/StereoEffectsDialog.kt').read_text(encoding='utf-8')
+  self.assertIn('save("rotate", if (enabled) 1 else 0)',stereo)
+  self.assertIn('EffectsSettings.refresh()',stereo)
  def test_avoid_duplicate_quick_actions(self):
   more=M.split('private fun playerMore(',1)[1].split('private fun nowPlaying(',1)[0]
-  self.assertIn('includeSleepTimer=false',more);self.assertIn('includeRotation=false',more)
-  self.assertNotIn('TenBandDialog.show',more)
+  player=M.split('private fun nowPlaying(',1)[1].split('private fun lyricsDialog(',1)[0]
+  for label in ('8D Audio','Equalizer','Sleep Timer'):
+   self.assertEqual(player.count(f'button(quickAudio,"{label}")'),1)
+   self.assertNotIn(f'"{label}"',more)
+  for route in ('SettingsDialog.showSleepTimer','TenBandDialog.show','dspMenu()'):
+   self.assertNotIn(route,more)
  def test_pause_icon_and_loading(self):
   p=M.split('private fun nowPlaying(',1)[1].split('private fun lyricsDialog(',1)[0]
   self.assertIn('MiniPlaybackUi.resolve',p);self.assertIn('loading.visibility=if(state.showLoading)',p)

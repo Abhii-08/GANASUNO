@@ -6,7 +6,7 @@ MAIN=(SRC/'MainActivity.kt').read_text()
 FLIP=(SRC/'ui/AnimatedPlaylistGreeting.kt').read_text()
 class PlaylistFlip(unittest.TestCase):
  def test_wiring(self):
-  for token in ['AnimatedPlaylistGreeting(b.headerFlipCard, b.sectionTitle, b.sectionSubtitle)','startQueue(songs, index, displayedSource)','browse.categoryName(query)','startQueue(playable,0,title)','displayedSource=title','playlistGreeting.bind()','clearPlaylistGreeting()']:
+  for token in ['AnimatedPlaylistGreeting(b.headerFlipCard, b.sectionTitle, b.sectionSubtitle)','startQueue(songs, index, displayedSource)','browse.categoryName(query)','startQueue(playable,0,title)','displayedSource = title','playlistGreeting.bind()','clearPlaylistGreeting()']:
    self.assertIn(token,MAIN)
  def test_metadata_persistence(self):
   for token in ['extras.putString(com.abhi.ganasuno.ui.PlaylistGreeting.SOURCE_KEY, it)','saved.sources.getOrNull(it.index)','playbackSource(c.getMediaItemAt(it))']:

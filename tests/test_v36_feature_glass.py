@@ -17,15 +17,16 @@ class FeatureGlass(unittest.TestCase):
    self.assertEqual(xml.tag,'vector'); self.assertTrue(xml.findall('path'))
  def test_routes(self):
   lib=MAIN.split('private fun openLibrary(){',1)[1].split('private fun renderRows',1)[0]
-  for route in ['showLocalList(LibraryStore.list("favorites")','localCatalogue()','favouriteCollections()','podcastMenu()','advanced.artists()','catalogueTracks().filter','libraryMenu()','playlistsMenu()','mostPlayedMenu()','offlineMenu()','backupHub()']:
+  for route in ['showLocalList(LibraryStore.list("favorites")','localCatalogue()','favouriteCollections()','podcastMenu()','advanced.artists()','catalogueTracks().filter','chooseLibraryLayout()','playlistsMenu()','mostPlayedMenu()','offlineMenu()','backupHub()']:
    self.assertIn(route,lib)
-  for route in ['showLocalList(LibraryStore.list("local")','importAudio.launch','catalogueGroups(true)','catalogueGroups(false)','LibraryStore.option("ui_grid",it,true)','playlistsMenu()','playlistDetails(name)','LibraryStore.mostPlayed()','backupMenu()']:
+  for route in ['showLocalList(LibraryStore.list("local")','importAudio.launch','catalogueGroups(true)','catalogueGroups(false)','LibraryStore.option("ui_grid", it, true)','playlistsMenu()','playlistDetails(name)','LibraryStore.mostPlayed()','backupMenu()']:
    self.assertIn(route,MAIN)
-  self.assertIn('LibraryStore.list("favorites").size',lib);self.assertIn('LibraryStore.list("local").size',lib)
-  self.assertIn('row.detail,reduced,row.action',MAIN)
+  self.assertRegex(lib, r'ToolRow\("Library", "Favourites",[^}]+\{ showLocalList\(LibraryStore.list\("favorites"\)')
+  self.assertRegex(lib, r'ToolRow\("Library", "Downloads",[^}]+\{ offlineMenu\(\) \}')
+  self.assertIn('row.detail,reduced,quiet=page=="Settings",action=row.action',MAIN)
   self.assertIn('Your music, organized in one place.',MAIN)
  def test_material_and_accessibility(self):
-  for token in ['LayerDrawable','GradientDrawable','RippleDrawable','minimumHeight=dp(76)','contentDescription="$title. $detail"','ValueAnimator.areAnimatorsEnabled()','IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS','setOnClickListener{action()}','UI_MODE_NIGHT_YES']:
+  for token in ['LayerDrawable','GradientDrawable','RippleDrawable','minimumHeight=dp(if(quiet) 60 else 72)','contentDescription="$title. $detail"','ValueAnimator.areAnimatorsEnabled()','IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS','setOnClickListener{action()}','UI_MODE_NIGHT_YES']:
    self.assertIn(token,CARD)
   self.assertIn('return@rowLoop',MAIN);self.assertIn('Find a library option',MAIN)
  def test_audio_preferences_preserved(self):
@@ -35,5 +36,6 @@ class FeatureGlass(unittest.TestCase):
  def test_playback_guard_and_dock(self):
   self.assertIn('if (!inputBuffer.hasRemaining()) return',(SRC/'player/EffectsProcessor.kt').read_text())
   dock=(SRC/'ui/LiquidGlassSurface.kt').read_text()
-  for token in ['content.draw(c)','0xffc4c4c4.toInt()','0xffa0a0a0.toInt()']: self.assertIn(token,dock)
+  for token in ['content.draw(c)','R.color.ice_blue','v.setTextColor(color)','v.compoundDrawableTintList']:
+   self.assertIn(token,dock)
 if __name__=='__main__':unittest.main()

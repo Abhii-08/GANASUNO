@@ -7,7 +7,12 @@ class Glass(unittest.TestCase):
  def test_backdrop_is_not_foreground(self):
   self.assertIn('content.draw(c)',G);self.assertIn('nav.capture(content);mini.capture(content)',G);self.assertIn('node.setRenderEffect',H);self.assertIn('GlassMath.blur',G);self.assertIn('SDK_INT>=31',G);self.assertIn('dock.postDelayed(capture,125)',G)
  def test_neutral_nav(self):
-  self.assertIn('0xffc4c4c4.toInt()',G);self.assertIn('0xffa0a0a0.toInt()',G);self.assertIn('compoundDrawableTintList',G);self.assertIn('GlassMath.spring(t)',G);self.assertIn('ValueAnimator.areAnimatorsEnabled()',G)
+  tabs=G.split('fun tabs(',1)[1]
+  for token in ('R.color.ice_blue','R.color.brand_primary','0xffbbbbbf.toInt()','0xff595959.toInt()',
+                'v.isSelected=chosen','v.setTextColor(color)','v.compoundDrawableTintList=ColorStateList.valueOf(color)'):
+   self.assertIn(token,tabs)
+  self.assertIn('GlassMath.spring(t)',G)
+  self.assertIn('ValueAnimator.areAnimatorsEnabled()',G)
  def test_playback_routes(self):
   for route in ['b.miniPlay.setOnClickListener','b.miniNext.setOnClickListener','b.miniPrev.setOnClickListener','b.miniTitle.setOnClickListener { nowPlaying(true) }','b.seek.setOnSeekBarChangeListener','glassDock.artwork(bitmap)','b.miniBuffering.visibility']:
    self.assertIn(route,S)

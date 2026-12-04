@@ -10,10 +10,12 @@ class HomeHeaderFlip(unittest.TestCase):
         self.assertEqual(MAIN.count('playlistGreeting.bind()'),1)
         self.assertIn('b.homeProfile.visibility=if(next=="Home")View.VISIBLE else View.GONE',MAIN)
     def test_disable_on_other_screens(self):
-        self.assertIn('private fun stopHomeGreeting() { playlistGreeting.unbind() }',MAIN)
-        for prefix in ['private fun selectPage(next:String){\n        ','private fun showToolsContent(){','private fun showLocalList(list:List<Song>,title:String,playlist:String?=null){\n        ']:
-            self.assertIn(prefix+'clearPlaylistGreeting()',MAIN)
-        self.assertIn('private fun showSongContent(){stopHomeGreeting()',MAIN)
+        self.assertIn('private fun stopHomeGreeting() { playlistGreeting.unbind() }', MAIN)
+        for name, following in [('selectPage', 'showSongContent'), ('showToolsContent', 'openSearch'),
+                                ('showLocalList', 'catalogueTracks')]:
+            section = MAIN.split(f'private fun {name}(', 1)[1].split(f'private fun {following}(', 1)[0]
+            self.assertIn('clearPlaylistGreeting()', section)
+        self.assertIn('private fun showSongContent(){stopHomeGreeting()', MAIN)
     def test_account_refresh(self):
         self.assertIn('homeAuth?.currentUser?.takeUnless { it.isAnonymous }',MAIN)
         self.assertIn('homeAuth?.addAuthStateListener(homeAuthListener)',MAIN)

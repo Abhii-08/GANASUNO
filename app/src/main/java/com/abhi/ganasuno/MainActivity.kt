@@ -855,7 +855,7 @@ class MainActivity : AppCompatActivity() {
         SettingsSection("Appearance","Theme, glass, artwork and player style",setOf("Appearance","Player & appearance")),
         SettingsSection("Playback","Quality, queue controls and transitions",setOf("Playback")),
         SettingsSection("Sound & Effects","8D audio, equalizers, reverb and output",setOf("Sound")),
-        SettingsSection("Discovery","Home feed, recommendations and metadata",setOf("Discovery","Listening insights")),
+        SettingsSection("Discovery","Home feed, recommendations and metadata",setOf("Discovery")),
         SettingsSection("Storage & Backups","Cloud Sync, library backups and caches",setOf("Storage")),
         SettingsSection("Account & Integrations","Accounts, shared listening, community and AI",setOf("Integrations")),
         SettingsSection("System & Privacy","Diagnostics, updates, privacy and support",setOf("System & privacy"))

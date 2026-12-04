@@ -13,16 +13,18 @@ class UiWiring(unittest.TestCase):
     def test_navigation(self):
         nodes=ET.parse(MAIN/'res/layout/activity_main.xml').getroot().iter()
         ids={n.get(ANDROID+'id') for n in nodes}
-        for id in ['navHome','navSearch','navLibrary','navPlayer','navSettings','searchBox','chipScroll','sectionTitle','sectionSubtitle','toolsScroll','toolsContent','btnSearchGo','btnSectionMore']:
+        for id in ['navHome','navSearch','navLibrary','mini','btnProfile','searchBox','chipScroll','sectionTitle','sectionSubtitle','toolsScroll','toolsContent','btnSearchGo','btnSectionMore']:
             self.assertIn('@+id/'+id,ids);self.assertIn('b.'+id,S)
-        for id,fn in [('navHome','home'),('navSearch','openSearch'),('navLibrary','openLibrary'),('navSettings','openSettings')]:
+        for id,fn in [('navHome','home'),('navSearch','openSearch'),('navLibrary','openLibrary')]:
             self.assertRegex(S,rf'b\.{id}\.setOnClickListener\{{[^\n]*{fn}\(\)\}}')
-        self.assertIn('b.navPlayer.setOnClickListener',S)
+        self.assertRegex(S, r'b\.mini\.setOnClickListener\s*\{\s*nowPlaying\(true\)')
+        self.assertRegex(S, r'b\.btnProfile\.setOnClickListener\s*\{\s*profileAction\(')
+        self.assertRegex(S, r'ToolRow\("Library",\s*"Settings",[^}]+\{\s*openSettings\(\)')
     def test_settings_actions(self):
         section=S.split('private fun openSettings(){',1)[1].split('// ------------------------------------------------------------------ search',1)[0]
         rows=re.findall(r'ToolRow\("([^"]+)","([^"]+)"',section)
-        self.assertEqual(len(rows),len(set(rows)));self.assertEqual(len(rows),53)
-        for fn in ['transitionMenu','dspMenu','mediaCacheMenu','lyricsDialog','rooms.open','advanced.updates','diagnostics','advanced.menuAction']:
+        self.assertEqual(len(rows),len(set(rows)));self.assertEqual(len(rows),50)
+        for fn in ['transitionMenu','dspMenu','mediaCacheMenu','openCloudSync','backupHub','rooms.open','advanced.updates','diagnostics','advanced.menuAction']:
             self.assertIn(fn+'(',section)
         self.assertIn('renderRows(rows,true,showHeadings=false,searchRows=all)',section)
         self.assertIn('input.addTextChangedListener',S)

@@ -6,7 +6,12 @@ class SmartIndicators(unittest.TestCase):
  def test_rotation_distinct_from_artwork(self):
   self.assertIn('"Rotation" -> opt("rotate")',S)
   self.assertIn('"Animated cover artwork" -> opt("animated_art")',S)
-  self.assertIn('save("rotate",it)',M)
+  self.assertIn('private fun dspMenu() = com.abhi.ganasuno.ui.StereoEffectsDialog.show(this)',M)
+  stereo=(R/'ui/StereoEffectsDialog.kt').read_text(encoding='utf-8')
+  self.assertIn('save("rotate", if (enabled) 1 else 0)',stereo)
+  self.assertIn('LibraryStore.option(key, value, true)',stereo)
+  self.assertIn('EffectsSettings.refresh()',stereo)
+  self.assertNotIn('"animated_art"',stereo)
  def test_native_switch_preserves_action(self):
   self.assertIn('labels==listOf("Off","On")',S)
   self.assertIn('isChecked=checked==1',S)

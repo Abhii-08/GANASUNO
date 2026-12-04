@@ -33,8 +33,11 @@ class SearchGlass(unittest.TestCase):
     self.assertIsNotNone(shape.find('gradient'));self.assertIsNotNone(shape.find('stroke'))
  def test_dock(self):
   source=(SRC/'ui/LiquidGlassSurface.kt').read_text()
-  self.assertIn('0xffc4c4c4.toInt()',source);self.assertIn('0xffa0a0a0.toInt()',source)
   self.assertIn('content.draw(c)',source)
+  self.assertIn('nav.capture(content);mini.capture(content)',source)
+  main=(SRC/'MainActivity.kt').read_text()
+  self.assertIn('val searchIconTint=android.content.res.ColorStateList.valueOf(if(darkGlass)0xffc4c4c4.toInt() else 0xff595959.toInt())',main)
+  self.assertIn('listOf(b.btnSearchGo,b.btnSearchClear).forEach{it.imageTintList=searchIconTint}',main)
  def test_playback_guard_preserved(self):
   self.assertIn('if (!inputBuffer.hasRemaining()) return',(SRC/'player/EffectsProcessor.kt').read_text())
 if __name__=='__main__':unittest.main()

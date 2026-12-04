@@ -22,8 +22,8 @@ class PlayerLayout(unittest.TestCase):
 
     def test_compact_fallback(self):
         compact = PLAYER.split("if (compactControls) {", 1)[1].split("} else {", 1)[0]
-        for row, index in (("extra", 0), ("modes", 1), ("tools", 2)):
-            self.assertIn(f"layout.addView({row}, {index})", compact)
+        self.assertEqual([line.strip() for line in compact.splitlines() if line.strip()],
+                         ["layout.addView(extra)", "layout.addView(modes)", "layout.addView(tools)"])
         self.assertNotIn("layout.addView(controls", compact)
         self.assertRegex(PLAYER, r"config.screenHeightDp < \d+ \|\| config.fontScale > [0-9.]+f")
 
@@ -36,17 +36,18 @@ class PlayerLayout(unittest.TestCase):
             'button(extra,"Lyrics")',
             "c.shuffleModeEnabled",
             "c.repeatMode",
-            "0xfff4c2c2.toInt()",
+            "R.color.baby_pink",
+            "R.drawable.play_button_glass",
         ):
             self.assertIn(expected, PLAYER)
         self.assertEqual(PLAYER.count("playerMore(fullscreen)"), 1)
         self.assertNotIn('setNeutralButton("Controls")', PLAYER)
         self.assertIn("minimumHeight=dp(48)", PLAYER)
-        self.assertIn("dp(if(large)64 else 54)", PLAYER)
+        self.assertIn("dp(if (large) 72 else 52)", PLAYER)
 
     def test_artwork_and_player_lifecycle(self):
         for expected in (
-            "PremiumUi.applyArtwork(panel,bitmap,0f)",
+            "PremiumUi.applyArtwork(panel,bitmap,0f,darkGlass,LibraryStore.option(\"glass_reduced\")==0)",
             "ui.removeCallbacks(refresh)",
             "syncFavourite()",
             "waveHolder",
