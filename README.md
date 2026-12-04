@@ -8,31 +8,32 @@
 
 A native Android music player with a premium glass-inspired interface, personalized discovery, offline music tools and advanced audio controls.
 
-![Version](https://img.shields.io/badge/Version-1.1%20preview-8E8E93?style=flat-square)
+![Version v1.2](https://img.shields.io/badge/Version-v1.2-8EC5FF?style=flat-square)
+[![Android build status](https://github.com/Abhii-08/GANASUNO/actions/workflows/build.yml/badge.svg?branch=main)](https://github.com/Abhii-08/GANASUNO/actions/workflows/build.yml?query=branch%3Amain)
+[![Latest GitHub release](https://img.shields.io/github/v/release/Abhii-08/GANASUNO?label=GitHub%20release&style=flat-square)](https://github.com/Abhii-08/GANASUNO/releases/latest)
+[![Total GitHub release downloads](https://img.shields.io/github/downloads/Abhii-08/GANASUNO/total?label=Total%20downloads&style=flat-square)](https://github.com/Abhii-08/GANASUNO/releases)
 ![Android](https://img.shields.io/badge/Android-8.0%2B-3DDC84?style=flat-square)
 ![Kotlin](https://img.shields.io/badge/Kotlin-2.3.21-7F52FF?style=flat-square)
 ![JDK](https://img.shields.io/badge/JDK-17-8E8E93?style=flat-square)
 
-**Public launch candidate • v1.1 release not yet published**
+[![Download Latest APK](https://img.shields.io/badge/Download-Latest%20APK-245988?style=for-the-badge&logo=android&logoColor=white)](https://github.com/Abhii-08/GANASUNO/releases/latest/download/GANASUNO.apk)
 
-[![Releases](https://img.shields.io/badge/GitHub-Releases-238636?style=for-the-badge&logo=github)](https://github.com/Abhii-08/GANASUNO/releases)
-
-[Features](#features) · [Installation](#installation) · [Updates](#updates) · [Build from source](#build-from-source) · [Developer](#developer)
-
-<!-- After the repository and first signed release are published, replace the launch-preview text above with the following live release links and badges. Do not show a working download claim until the APK exists.
-[![Android build](https://github.com/Abhii-08/GANASUNO/actions/workflows/build.yml/badge.svg?branch=main)](https://github.com/Abhii-08/GANASUNO/actions/workflows/build.yml)
-[![Download Latest APK](https://img.shields.io/badge/Download-Latest%20APK-238636?style=for-the-badge&logo=android&logoColor=white)](https://github.com/Abhii-08/GANASUNO/releases/latest/download/GANASUNO.apk)
-[![Release](https://img.shields.io/github/v/release/Abhii-08/GANASUNO)](https://github.com/Abhii-08/GANASUNO/releases/latest)
-[![Downloads](https://img.shields.io/github/downloads/Abhii-08/GANASUNO/total)](https://github.com/Abhii-08/GANASUNO/releases)
--->
+[What's new](#whats-new-in-v12) · [Features](#features) · [Installation](#installation) · [Updates](#updates) · [Build from source](#build-from-source) · [Developer](#developer)
 
 </div>
 
 ---
 
-## A better way to listen
+## What's New in v1.2
 
-GANASUNO brings music discovery, an organized library, expressive Now Playing screens and detailed sound controls together in one Android project. The v1.2 candidate adds account profiles, personalized recommendations, account-scoped sync and a shared playlist experience. See the [v1.2 release notes](docs/releases/v1.2.md) and [Phase 4 verification report](docs/V12_PHASE4_RELEASE_REPORT.md).
+GANASUNO v1.2 brings account sign-in, a more personal Listen Now feed, and better ways to build and back up playlists. The signed APK is available on [GitHub Releases](https://github.com/Abhii-08/GANASUNO/releases/tag/v1.2).
+
+- **Google and email sign-in.** Sign in from Profile to manage your account and username. Guest mode keeps your library on the device.
+- **Favourite artists and personalized discovery.** Pick three to eight artists. Listen Now uses your choices and listening activity to shape recommendations and mixes.
+- **Cloud Sync, backup and restore.** Sync playlists, favourites and supported preferences with your signed-in account. To restore a synced library on another device, sign in with the same account and open **Storage & Backups → Cloud Sync**. Choose **Sync Now** or check the last confirmed transfer. Offline edits can sync when you reconnect. Keep a separate local backup of imported and downloaded audio.
+- **Improved playlists.** Search and preview a track from Add Songs before saving it. Use **Add to Playlist** from Now Playing or a song menu to save it to several playlists or create one on the spot. Checkmarks show where the track is already saved.
+
+See the [v1.2 release notes](docs/releases/v1.2.md) and [current limitations](#project-status-and-limitations).
 
 ## Features
 
@@ -50,7 +51,7 @@ The following describes features present in the development source, not a certif
 
 ### Sound and audio effects
 - Ten-band software equalizer, Flat/Bass/Vocal/V presets, custom curve, preamp and system EQ option.
-- 8D-style stereo rotation with adjustable direction and period; quick toggle on Now Playing.
+- 8D-style stereo rotation with adjustable direction and period, with quick access from Now Playing.
 - Delay and reverb presets, loudness balancing, manual fade and experimental album-continuity-aware transitions.
 - AutoEq profile lookup and approximate ten-band application where supported.
 - Audio effects require a compatible PCM playback path; output routing support is limited and Google Cast is not implemented.
@@ -59,9 +60,9 @@ The following describes features present in the development source, not a certif
 - Glass-inspired cards, dock and mini-player; reduced-effects fallback, light/dark/system themes and custom colour preferences.
 - Classic, expressive, mesh-gradient and waveform-inspired player modes.
 - Artwork gestures, fullscreen player, supported picture-in-picture, queue view and compact player controls.
-- Baby Pink favourite state, Titanium Grey action accents and animated Home header.
-- Four Library categories: Collection, Playlists, Listening and Storage.
-- Seven navigable Settings categories: Appearance, Playback, Sound & Effects, Discovery, Storage, Account & Integrations, System & Privacy.
+- Titanium Blue Glass styling with Ice Blue accents, Titanium Grey details, Baby Pink favourites and an animated Home header.
+- Library shortcuts for Favourites, Playlists, Downloads, Listening History, Collection, Storage & Backups, and Settings.
+- Seven navigable Settings categories: Appearance, Playback, Sound & Effects, Discovery, Storage & Backups, Account & Integrations, System & Privacy.
 - Searchable Settings, saved-state indicators, selected-option ticks and quick cards for 8D Audio, Equalizer and Sleep Timer.
 
 ### Lyrics and song information
@@ -391,17 +392,17 @@ The retained [200-feature status matrix](docs/FEATURE_STATUS_200.csv) records ea
 
 ## Installation
 
-The current published APK is [GANASUNO v1.1](https://github.com/Abhii-08/GANASUNO/releases/tag/V1.1). The v1.2 candidate is under review. For a verified upgrade, export a local backup, check confirmed Cloud Sync status and install the permanently signed APK over the existing app. See the [installation and upgrade notes](docs/releases/v1.2.md).
+GANASUNO requires Android 8.0 (API 26) or newer. Online features need an internet connection, and downloads use device storage.
 
-Requirements: Android 8.0 (API 26) or newer, internet for online features, and local storage for downloads. A debug APK can be built from source for testing (see below). A debug-to-release signature mismatch may require a separate migration; back up data before uninstalling anything.
+1. Download [GANASUNO.apk](https://github.com/Abhii-08/GANASUNO/releases/latest/download/GANASUNO.apk) from GitHub. Compare its SHA-256 with `SHA256SUMS.txt` in the [same release](https://github.com/Abhii-08/GANASUNO/releases/latest).
+2. If you're upgrading, export a local backup and check **Cloud Sync** for a confirmed transfer. Keep the existing app installed so Android can retain its data during the upgrade.
+3. Open the APK and follow Android's install prompt. If prompted, allow installs from the browser or file manager you used. If Android reports a signature mismatch, keep the existing app installed until you have a compatible APK and a verified backup.
 
 ## Updates
 
-The default stable update source is the official GitHub Releases API. Automatic checks are opt-in; a newer release opens the APK download in the browser for user-approved installation. Official nightly releases are not yet configured.
+In the app, open **Library → Settings → System & Privacy → Update checks**. Keep the official source and **Stable** channel selected, then choose **Check now**. To opt in, choose **Automatic daily background checks → On · daily when Android allows**.
 
-GitHub Actions compiles and checks pushes. After maintainer approval, a stable version tag builds and verifies the APK, then publishes the APK, SHA-256 checksums and corresponding source. The updater compares numeric version codes and opens the official download in the browser after you confirm. Android checks package compatibility and asks before installing.
-
-Public version name: `1.1`. Launch versionCode: `112`. Retain the same application ID and signing certificate for all compatible upgrades. Store signing credentials in protected GitHub Actions Secrets, never in source. Publish only tested releases.
+The stable updater compares numeric version codes using GitHub Releases. Version v1.2 uses `versionCode 113`. When you accept an update, the app opens the download in your browser and Android asks you to confirm installation. Official nightly releases are not configured.
 
 ## Privacy
 
@@ -421,14 +422,14 @@ Your local library and preferences are stored on your device. Online search, pla
 | Playback | AndroidX Media3 |
 | Application ID | `com.abhi.ganasuno` |
 
-With repository access, clone the project and open it in Android Studio.
+Clone the project and open it in Android Studio.
 
 ```bash
 git clone https://github.com/Abhii-08/GANASUNO.git
 cd GANASUNO
 ```
 
-Configure SDK 36 and Gradle JDK 17, keep internet enabled for dependency resolution and sync. Build the FOSS debug APK:
+Configure SDK 36 and Gradle JDK 17, then place the Firebase Android client configuration in `app/google-services.json`. See the [build configuration instructions](docs/RELEASE_SETUP.md). Sync with Gradle and build the FOSS debug APK:
 
 ```powershell
 .\gradlew.bat :app:assembleFossDebug
@@ -438,11 +439,12 @@ On Linux/macOS use `sh ./gradlew :app:assembleFossDebug`. Output after a success
 
 ## Project status and limitations
 
-- Development baseline v45.0 (versionCode 111), published v1.1 (112), and v1.2 release candidate (113).
-- The FOSS and Full debug candidates compile under JDK 17. Signed in-place update verification is pending.
+- v1.2 is the current public release. The APK uses the established signing certificate. The in-place upgrade test used test-signed copies, and a full production-signer upgrade test is still pending.
 - In-app Next can refill the queue when Endless artist mix is enabled and eligible tracks are available.
 - Online integrations are unofficial and depend on provider availability, authorization and changes. No guarantees of ad-free access, a specific bitrate, complete catalogue availability or downloads of restricted media. Use only content you are authorized to access.
-- Some integrations require API keys, compatible external services or backend deployment. Phone/desktop sync, Google Cast, Android Auto and complete account login are not implemented in the original audit.
+- Some integrations require API keys, compatible external services or backend deployment. Phone-to-desktop sync, Google Cast and Android Auto are outside the current feature set.
+- Production Firebase rules and authenticated restore across two devices still need verification. Use a local export for an independent backup. [Verification report](docs/V12_PHASE4_RELEASE_REPORT.md)
+- The release source archive includes the application source for the signed APK and lists unresolved dependency source and notice gaps. Provider permissions, artwork rights and the public privacy policy also remain under review. [Release assets](https://github.com/Abhii-08/GANASUNO/releases/tag/v1.2) · [Service review](docs/SERVICE_COMPLIANCE.md)
 
 ## Developer
 
@@ -467,16 +469,16 @@ Building a better music experience, one update at a time.
 
 GANASUNO's original project notes acknowledge SimpMusic as a source of API integration information. Credit to [SimpMusic](https://github.com/maxrave-dev/SimpMusic), [BravePipeExtractor](https://github.com/maxrave-dev/BravePipeExtractor), AndroidX Media3, Kotlin, LRCLIB and other upstream contributors. See [original project notes](docs/ORIGINAL_PROJECT_NOTES.md) and the in-app dependency notices (`app/src/main/assets/dependency_notices.txt`).
 
-SimpMusic uses GPL-3.0. Before public release, audit copied/derived code and third-party assets, preserve all original notices and applicable copyright, include the appropriate license and corresponding source where required. The maintainer has approved GPL v3 for original GANASUNO software contributions; see [LICENSE](LICENSE), [third-party notices](THIRD_PARTY.md) and [release checklist](docs/licenses/RELEASE_CHECKLIST.md). Third-party works retain their own terms; the APK redistribution review remains incomplete. GANASUNO is not an official YouTube, Apple Music or SimpMusic product.
+SimpMusic uses GPL-3.0. Original GANASUNO software contributions are licensed under GPL-3.0-only. Third-party works retain their own terms and attributions. The APK redistribution review remains incomplete. GANASUNO is an independent project and has no official affiliation with YouTube, Apple Music or SimpMusic. [License](LICENSE) · [Third-party notices](THIRD_PARTY.md) · [Release checklist](docs/licenses/RELEASE_CHECKLIST.md)
 
 ## Support & contribute
 
-Once the repository is public, use GitHub Issues for reproducible bug reports and feature requests. Include the app version, Android version, device model, steps to reproduce and relevant logs without private tokens or personal data. Review changes and device-test before publishing stable releases.
+Use [GitHub Issues](https://github.com/Abhii-08/GANASUNO/issues) for bug reports and feature requests. Include the app version, Android version, device model and steps to reproduce. Remove private tokens and personal data before sharing logs.
 
 <div align="center">
 
 **Enjoy your music. Make it yours.**
 
-If GANASUNO is useful to you, consider starring the repository after launch.
+If GANASUNO is useful to you, consider starring the repository.
 
 </div>
