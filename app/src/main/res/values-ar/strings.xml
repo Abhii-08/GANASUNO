@@ -39,4 +39,14 @@
     <string name="sleep_end_song_option">بعد هذه الأغنية</string>
     <string name="sleep_minutes_option">%1$d دقيقة</string>
     <string name="sleep_set">تم ضبط مؤقت النوم</string>
+    <string name="similar_songs">أغانٍ مشابهة</string>
+    <string name="similar_loading">جارٍ البحث عن أغانٍ مشابهة لهذه الأغنية…</string>
+    <string name="similar_hint">اضغط على أغنية لتشغيلها أو استخدم + لإضافتها إلى قائمة الانتظار.</string>
+    <string name="similar_empty">لم نجد أغانٍ مشابهة. جرّب أغنية أخرى أو أضف المزيد من الموسيقى إلى مكتبتك.</string>
+    <string name="similar_error">تعذّر تحميل الأغاني المشابهة. يُرجى المحاولة مرة أخرى.</string>
+    <string name="similar_unavailable">لا تتوفر اقتراحات لهذه الأغنية.</string>
+    <string name="similar_room">غادر غرفة الاستماع لتغيير قائمة الانتظار.</string>
+    <string name="play_suggestion">تشغيل %1$s للفنان %2$s</string>
+    <string name="already_queued">الأغنية %1$s موجودة بالفعل في قائمة الانتظار</string>
+    <string name="queue_suggestion">إضافة %1$s إلى قائمة الانتظار</string>
 </resources>

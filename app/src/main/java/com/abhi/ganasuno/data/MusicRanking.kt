@@ -10,9 +10,9 @@ internal object MusicRanking {
         "classical", "folk", "rap", "hip hop", "dance", "sufi", "bhajan", "devotional",
     )
 
-    private fun key(value: String) = words.findAll(value.lowercase(Locale.ROOT)).joinToString(" ") { it.value }
+    fun key(value: String) = words.findAll(value.lowercase(Locale.ROOT)).joinToString(" ") { it.value }
     private fun includes(text: String, term: String) = " $text ".contains(" $term ")
-    private fun tags(value: String): Set<String> {
+    fun tags(value: String): Set<String> {
         val text = key(value).replace("lo fi", "lofi").replace("hiphop", "hip hop")
         return contextTerms.filterTo(linkedSetOf()) { includes(text, it) }
     }

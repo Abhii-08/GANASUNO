@@ -66,6 +66,7 @@ import com.abhi.ganasuno.data.Song
 import com.abhi.ganasuno.data.YtApi
 import com.abhi.ganasuno.databinding.ActivityMainBinding
 import com.abhi.ganasuno.player.PlaybackService
+import com.abhi.ganasuno.player.PlayerHub
 import com.abhi.ganasuno.ui.MiniPlaybackUi
 import com.abhi.ganasuno.ui.ImageLoader
 import com.abhi.ganasuno.ui.PlaylistGreeting
@@ -74,6 +75,7 @@ import com.abhi.ganasuno.ui.AddSongsView
 import com.abhi.ganasuno.ui.GlassFeatureStyle
 import com.abhi.ganasuno.ui.PlaylistSelectionSheet
 import com.abhi.ganasuno.ui.SongAdapter
+import com.abhi.ganasuno.ui.SimilarSongsSheet
 import com.google.firebase.FirebaseApp
 import com.google.firebase.auth.FirebaseAuth
 import java.util.concurrent.Executors
@@ -89,6 +91,7 @@ class MainActivity : AppCompatActivity() {
     private var requestSerial = 0
     private var currentPlaylist: String? = null
     private var playlistSheet: PlaylistSelectionSheet? = null
+    private var similarSheet: SimilarSongsSheet? = null
     private var addSongsView: AddSongsView? = null
     private var playlistContentVisibility = emptyList<Pair<View, Int>>()
     private var displayedSource: String? = null
@@ -318,6 +321,7 @@ class MainActivity : AppCompatActivity() {
                 mediaItem: MediaItem?,
                 reason: Int,
             ) {
+                similarSheet?.trackChanged(mediaItem?.mediaId)
                 syncMini()
                 saveQueue()
             }
@@ -552,6 +556,7 @@ class MainActivity : AppCompatActivity() {
             cloudSyncDialog?.dismiss()
             currentPlayerDialog?.dismiss()
             playlistSheet?.dismiss()
+            similarSheet?.dismiss()
             closeAddSongs(refresh = false)
             cancelSearch()
             songs = emptyList()
@@ -632,6 +637,7 @@ class MainActivity : AppCompatActivity() {
         artistOnboarding.stop()
         resumeHomeRecommendations = recommendationJob?.isActive == true
         recommendationJob?.cancel()
+        similarSheet?.dismiss()
         homeAuth?.removeAuthStateListener(homeAuthListener)
         homeAuth = null
         cancelSearch()
@@ -951,7 +957,9 @@ class MainActivity : AppCompatActivity() {
         if (page != "Search") selectPage("Search")
         if (fillInput) replaceSearchText(raw)
         if (recordHistory) LibraryStore.query(query)
-        runSearch(R.string.no_results, source = source) { YtApi.search(query) }
+        // Keep only recognised musical terms from a typed search, never the entire search string.
+        val context = source ?: MusicRanking.tags(query).joinToString(" ").ifBlank { null }
+        runSearch(R.string.no_results, source = context) { YtApi.search(query) }
     }
 
     private fun searchVideos() {
@@ -1468,7 +1476,40 @@ class MainActivity : AppCompatActivity() {
     private fun addPlaylist(song: Song) = pickPlaylist(listOf(song))
 
     private fun playlistSongMenu(song: Song) {
-        choose(song.title, listOf("Add to Playlist")) { addPlaylist(song) }
+        val actions = mutableListOf("Add to Playlist")
+        if (!song.live) actions.add(getString(R.string.similar_songs))
+        choose(song.title, actions) { if (it == 0) addPlaylist(song) else showSimilarSongs(song) }
+    }
+
+    private fun showSimilarSongs(seed: Song, source: String? = null, fromPlayer: Boolean = false) {
+        if (seed.live || !LibraryStore.allowed(seed.id)) return toast(getString(R.string.similar_unavailable))
+        val player = controller ?: return toast(getString(R.string.player_not_ready))
+        if (fromPlayer && player.currentMediaItem?.mediaId != seed.id) return
+        similarSheet?.dismiss()
+        fun indexOf(id: String) = (0 until player.mediaItemCount).firstOrNull { player.getMediaItemAt(it).mediaId == id }
+        fun select(song: Song, playNow: Boolean) {
+            if (controller !== player) return
+            if (PlayerHub.roomActive) return toast(getString(R.string.similar_room))
+            if (!LibraryStore.allowed(song.id)) return toast(getString(R.string.similar_unavailable))
+            // A refill can arrive while the sheet is open. Reuse an existing item instead of adding it twice.
+            val existing = indexOf(song.id)
+            if (playNow) PlayerHub.cancelTransition?.invoke()
+            val index = existing ?: run {
+                val insert = if (playNow && player.mediaItemCount > 0) player.currentMediaItemIndex + 1 else player.mediaItemCount
+                player.addMediaItem(insert, toMediaItem(song, source ?: getString(R.string.similar_songs)))
+                insert
+            }
+            if (playNow) player.seekTo(index, 0L)
+            if (player.playbackState == Player.STATE_IDLE) player.prepare()
+            if (playNow) player.play()
+            saveQueue()
+        }
+        val sheet = SimilarSongsSheet(this, seed, fromPlayer, { indexOf(it) != null },
+            play = { select(it, true) }, enqueue = { select(it, false) })
+        similarSheet = sheet
+        sheet.show(source, player.currentMediaItem?.mediaId) {
+            if (similarSheet === sheet) similarSheet = null
+        }
     }
 
     private fun pickPlaylist(selected: List<Song>) {
@@ -1549,12 +1590,14 @@ class MainActivity : AppCompatActivity() {
 
     private fun songActions(song:Song,fromPlayer:Boolean=false){
         val labels=mutableListOf("Play next","Add to queue","Toggle favourite","Add to Playlist","Share","Lyrics","Start artist mix","Song details","Follow / unfollow artist","Private song note","Set release year","Set album name","Mark / unmark explicit","Related artists locally","Artist page")
+        if (!song.live && !fromPlayer) labels.add(2, getString(R.string.similar_songs))
         val playlist=currentPlaylist.takeUnless { fromPlayer }
         if(playlist!=null)labels.addAll(listOf("Remove from playlist","Move up in playlist","Move down in playlist"))
         if(song.localUri.isNotBlank()) { labels.add("Analyze audio and waveform"); labels.add("Remove from offline library"); if(!com.abhi.ganasuno.data.OfflineFiles.owned(this,song))labels.add("Save offline copy") }
         if(song.localUri.isBlank()) { labels.add("Other versions"); labels.add("More by artist");labels.add("Play video");labels.add("Find release year online");labels.add("Online stream info");labels.add("Public video metadata");labels.add("Public alternative versions") }
         if(fromPlayer)labels.removeAll(listOf("Toggle favourite","Lyrics","Analyze audio and waveform","Play video"))
         choose(song.title,labels){i->when(labels[i]){
+            getString(R.string.similar_songs) -> showSimilarSongs(song, displayedSource)
             "Mark / unmark explicit"->{val marked=LibraryStore.toggleExplicit(song.id);if(marked)pruneExplicitQueue();toast(if(marked)"Marked explicit" else "Explicit tag removed")}
             "Related artists locally"->relatedArtists(song.artist)
             "Artist page"->artistPage(song.artist)
@@ -1934,8 +1977,18 @@ class MainActivity : AppCompatActivity() {
             .setBackground(com.abhi.ganasuno.ui.GlassFeatureStyle.dialog(this))
             .setTitle("Now Playing")
             .setView(panel)
+            .setNeutralButton(R.string.similar_songs, null)
             .setPositiveButton("Close", null)
-            .create();fun loadInlineWave(current:Song){
+            .create().apply {
+                setOnShowListener {
+                    getButton(android.content.DialogInterface.BUTTON_NEUTRAL).setOnClickListener {
+                        c.currentMediaItem?.let { item ->
+                            showSimilarSongs(fromMediaItem(item), playbackSource(item), fromPlayer = true)
+                        }
+                    }
+                }
+            }
+        fun loadInlineWave(current:Song){
         if(style!=3||waveId==current.id)return
         waveId=current.id;val generation=++waveGeneration;inlineWave=null;waveHolder.removeAllViews();bar.visibility=View.VISIBLE
         val status=TextView(this).apply{text=if(current.localUri.isBlank())"Waveform unavailable for online tracks · standard seek bar" else "Decoding local waveform…"};waveHolder.addView(status)

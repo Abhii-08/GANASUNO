@@ -39,4 +39,14 @@
     <string name="sleep_end_song_option">בסוף השיר הזה</string>
     <string name="sleep_minutes_option">%1$d דקות</string>
     <string name="sleep_set">טיימר השינה הוגדר</string>
+    <string name="similar_songs">שירים דומים</string>
+    <string name="similar_loading">מחפשים שירים שמתאימים לשיר הזה…</string>
+    <string name="similar_hint">הקישו על שיר כדי לנגן אותו, או על + כדי להוסיף אותו לתור.</string>
+    <string name="similar_empty">לא נמצאו שירים דומים. נסו שיר אחר או הוסיפו עוד מוזיקה לספרייה.</string>
+    <string name="similar_error">לא ניתן לטעון שירים דומים. נסו שוב.</string>
+    <string name="similar_unavailable">אין הצעות לשיר הזה.</string>
+    <string name="similar_room">צאו מחדר ההאזנה כדי לשנות את התור.</string>
+    <string name="play_suggestion">ניגון %1$s מאת %2$s</string>
+    <string name="already_queued">השיר %1$s כבר נמצא בתור</string>
+    <string name="queue_suggestion">הוספת %1$s לתור</string>
 </resources>
