@@ -14,6 +14,16 @@
     <string name="close">Close</string>
     <string name="play_all">Play all</string>
     <string name="smart_shuffle">Smart shuffle</string>
+    <string name="similar_songs">Similar songs</string>
+    <string name="similar_loading">Finding songs that fit this track…</string>
+    <string name="similar_hint">Tap a song to play it or use + to add it to your queue.</string>
+    <string name="similar_empty">No matches found. Try another song or add more music to your library.</string>
+    <string name="similar_error">Couldn’t load similar songs. Please try again.</string>
+    <string name="similar_unavailable">Suggestions are unavailable for this track.</string>
+    <string name="similar_room">Leave the listening room to change your queue.</string>
+    <string name="play_suggestion">Play %1$s by %2$s</string>
+    <string name="already_queued">%1$s is already in your queue</string>
+    <string name="queue_suggestion">Add %1$s to your queue</string>
     <string name="video_failed">Unable to play video: %1$s</string>
 
     <string name="audio_quality">Audio quality</string>

@@ -13,8 +13,14 @@ object Batch17 {
     fun nextPosition(index:Int,current:Int,count:Int):Int?{if(index !in 0 until count||current !in 0 until count||index==current)return null;return if(index<current)current else (current+1).coerceAtMost(count-1)}
     private fun normalized(s:String)=s.lowercase(Locale.ROOT).replace(Regex("[^\\p{L}\\p{M}\\p{N}]+")," ").trim()
     private val qualifiers=setOf("official","audio","video","lyrics","lyric","live","acoustic","remix","cover","version","remastered","remaster","instrumental","karaoke","radio","edit","extended","mix","slowed","reverb","sped","up","hd","4k")
-    private fun base(s:String):List<String>{val words=normalized(s).split(' ').filter{it.isNotBlank()};return words.dropLastWhile{it in qualifiers}.ifEmpty{words}}
-    fun isVersion(original:String,candidate:String):Boolean{val x=base(original);val y=base(candidate);if(x.isEmpty()||y.isEmpty())return false;return x==y}
+    internal fun versionKey(title: String): List<String> {
+        val words = normalized(title).split(' ').filter(String::isNotBlank)
+        return words.dropLastWhile { it in qualifiers }.ifEmpty { words }
+    }
+    fun isVersion(original: String, candidate: String): Boolean {
+        val key = versionKey(original)
+        return key.isNotEmpty() && key == versionKey(candidate)
+    }
     fun related(artist:String,groups:List<List<String>>):List<String>{val target=normalized(artist);if(target.isBlank())return emptyList();val names=linkedMapOf<String,String>();val sizes=mutableMapOf<String,Int>();val both=mutableMapOf<String,Int>();var targetCount=0
         groups.forEach{g->val ids=g.map{it.trim()}.filter{normalized(it).isNotBlank()}.associateBy(::normalized);ids.forEach{(k,v)->names.putIfAbsent(k,v);sizes[k]=(sizes[k]?:0)+1};if(target in ids){targetCount++;ids.keys.filter{it!=target}.forEach{k->both[k]=(both[k]?:0)+1}}};if(targetCount==0)return emptyList()
         return both.keys.sortedWith(compareByDescending<String>{both.getValue(it)/sqrt(targetCount.toDouble()*sizes.getValue(it))}.thenByDescending{both.getValue(it)}.thenBy{it}).take(30).map{names.getValue(it)}

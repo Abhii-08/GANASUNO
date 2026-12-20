@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.3 (release candidate)
+
+- Added Similar Songs in Now Playing and song menus, with Play and Add to Queue actions.
+- Android versionName 1.3, versionCode 114. Package ID remains `com.abhi.ganasuno`.
+- See [v1.3 release notes](docs/releases/v1.3.md) for upgrade and verification details.
+
 ## 1.2 (release candidate)
 
 - Android versionName 1.2, versionCode 113. Package ID remains `com.abhi.ganasuno`.

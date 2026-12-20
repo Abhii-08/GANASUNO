@@ -192,6 +192,11 @@ object LibraryStore {
     @Synchronized fun remotePlaylist(name:String):String? = root().optJSONObject("remote_playlists_v26")?.optString(name)?.takeIf{Batch16.valid("playlist",it)}
     @Synchronized fun linkPlaylist(name:String,id:String?):Boolean {val o=root();if(!playlists(o).has(name))return false;require(id==null||Batch16.valid("playlist",id));val all=o.optJSONObject("remote_playlists_v26")?:JSONObject().also{o.put("remote_playlists_v26",it)};if(id==null)all.remove(name)else all.put(name,id);save(o, null);return true}
     @Synchronized fun playlist(name: String) = songs(arr(playlists(root()),name))
+    // A mix can touch every playlist. Parse the library once, instead of once per name.
+    @Synchronized internal fun suggestionPlaylists(): List<List<Song>> {
+        val lists = playlists(root())
+        return lists.keys().asSequence().sorted().map { songs(arr(lists, it)) }.toList()
+    }
     @Synchronized fun add(name: String, song: Song): Boolean = addSongs(name, listOf(song))
 
     internal data class PlaylistTarget(val name: String, val id: String?)
